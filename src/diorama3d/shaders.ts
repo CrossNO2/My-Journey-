@@ -1,0 +1,391 @@
+import * as THREE from 'three';
+import { DIORAMA_PALETTE } from './palette';
+
+/**
+ * Sky Dome GLSL ShaderMaterial:
+ * Interpolates zenith (#8B7F9E) -> rose-mauve (#C4A6B8) -> warm cream-peach (#EBD3CC)
+ * with a radiant Mie-style golden-hour sun core (#FFF8E7) & halo (#F6DDD0).
+ */
+export function createSkyDomeMaterial(sunDir: THREE.Vector3): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: sunDir.clone().normalize() },
+      uZenithColor: { value: new THREE.Color(DIORAMA_PALETTE.skyZenith) },
+      uMidColor: { value: new THREE.Color(DIORAMA_PALETTE.skyMid) },
+      uHorizonColor: { value: new THREE.Color(DIORAMA_PALETTE.skyHorizon) },
+      uSunHaloColor: { value: new THREE.Color(DIORAMA_PALETTE.sunHalo) },
+      uSunCoreColor: { value: new THREE.Color(DIORAMA_PALETTE.sunCore) },
+      uCloudLitColor: { value: new THREE.Color(DIORAMA_PALETTE.cloudLit) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldDir;
+      void main() {
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uZenithColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uSunHaloColor;
+      uniform vec3 uSunCoreColor;
+      uniform vec3 uCloudLitColor;
+
+      varying vec3 vWorldDir;
+
+      void main() {
+        vec3 dir = normalize(vWorldDir);
+        float h = clamp(dir.y, -0.25, 1.0);
+
+        // 3-stop Sky: Children of the Light gradient
+        float lowerBlend = smoothstep(-0.06, 0.22, h);
+        float upperBlend = smoothstep(0.18, 0.78, h);
+
+        vec3 sky = mix(uSunHaloColor, uHorizonColor, smoothstep(-0.15, 0.05, h));
+        sky = mix(sky, uMidColor, lowerBlend);
+        sky = mix(sky, uZenithColor, upperBlend);
+
+        // Soft painterly high-altitude cloud wisps
+        float skyProj = max(dir.y, 0.08);
+        vec2 wispUv = dir.xz / skyProj * 1.45 + vec2(uTime * 0.007, uTime * 0.003);
+        float wisp = sin(wispUv.x * 2.2 + sin(wispUv.y * 1.6)) * cos(wispUv.y * 2.1 - wispUv.x * 0.9);
+        float wispMask = smoothstep(0.03, 0.42, h) * (1.0 - smoothstep(0.55, 0.94, h));
+        sky = mix(sky, uCloudLitColor, clamp(wisp * 0.5 + 0.5, 0.0, 1.0) * 0.16 * wispMask);
+
+        // Warm Mie sun halo & radiant core
+        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+        float mieWide = pow(sunDot, 3.2) * 0.34;
+        float mieHalo = pow(sunDot, 22.0) * 0.48;
+        float sunDisc = smoothstep(0.9960, 0.9993, sunDot) * 0.72;
+
+        sky += uSunHaloColor * mieWide + uSunCoreColor * (mieHalo + sunDisc);
+
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `,
+  });
+}
+
+/**
+ * Mirror-Ripple Sky-Reflective Water ShaderMaterial:
+ * - Reflects the lavender-rose-peach sky gradient + warm #FFF3D6 sun specular path
+ *   using Schlick Fresnel (pow(1.0 - max(dot(V, N), 0.0), 3.5)).
+ * - Multi-octave micro-ripples + expanding concentric shoreline ripple rings (#F6E8E2)
+ *   radiating from the 4 islands (uIslands).
+ * - Synced with FogExp2('#E5CFCB', 0.0055).
+ */
+export function createWaterMaterial(
+  sunDir: THREE.Vector3,
+  islandUniforms: THREE.Vector4[],
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: sunDir.clone().normalize() },
+      uIslands: { value: islandUniforms },
+      uDeepColor: { value: new THREE.Color(DIORAMA_PALETTE.waterDeep) },
+      uMidColor: { value: new THREE.Color(DIORAMA_PALETTE.waterMid) },
+      uSkyReflectColor: { value: new THREE.Color(DIORAMA_PALETTE.waterSkyReflect) },
+      uSkyMidColor: { value: new THREE.Color(DIORAMA_PALETTE.skyMid) },
+      uSkyZenithColor: { value: new THREE.Color(DIORAMA_PALETTE.skyZenith) },
+      uSkyHorizonColor: { value: new THREE.Color(DIORAMA_PALETTE.skyHorizon) },
+      uSunGlintColor: { value: new THREE.Color(DIORAMA_PALETTE.waterSunGlint) },
+      uFoamColor: { value: new THREE.Color(DIORAMA_PALETTE.waterShoreFoam) },
+      uFogColor: { value: new THREE.Color(DIORAMA_PALETTE.fog) },
+      uFogDensity: { value: 0.0055 },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWaveNormal;
+      varying float vFogDepth;
+
+      float waveHeight(vec2 p, float t) {
+        float w1 = sin(p.x * 0.20 + t * 1.05) * 0.09;
+        float w2 = cos(p.y * 0.24 + t * 0.85) * 0.08;
+        float w3 = sin((p.x + p.y) * 0.36 - t * 1.35) * 0.04;
+        return w1 + w2 + w3;
+      }
+
+      void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        float h = waveHeight(worldPos.xz, uTime);
+        worldPos.y += h;
+
+        float eps = 0.35;
+        float hx = waveHeight(worldPos.xz + vec2(eps, 0.0), uTime);
+        float hz = waveHeight(worldPos.xz + vec2(0.0, eps), uTime);
+        vWaveNormal = normalize(vec3(h - hx, eps, h - hz));
+        vWorldPos = worldPos.xyz;
+
+        vec4 mvPosition = viewMatrix * worldPos;
+        vFogDepth = -mvPosition.z;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec4 uIslands[4];
+      uniform vec3 uDeepColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uSkyReflectColor;
+      uniform vec3 uSkyMidColor;
+      uniform vec3 uSkyZenithColor;
+      uniform vec3 uSkyHorizonColor;
+      uniform vec3 uSunGlintColor;
+      uniform vec3 uFoamColor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWaveNormal;
+      varying float vFogDepth;
+
+      void main() {
+        // Signed distance to nearest island shore
+        float minShoreDist = 999.0;
+        float foamMaskScale = 1.0;
+        for (int i = 0; i < 4; i++) {
+          float d = length(vWorldPos.xz - uIslands[i].xy) - uIslands[i].z;
+          if (d < minShoreDist) {
+            minShoreDist = d;
+            foamMaskScale = uIslands[i].w;
+          }
+        }
+
+        // Base water depth blend (#B8ACC2 midTone -> #8E88A6 deepBase)
+        float midToDeep = smoothstep(2.0, 24.0, minShoreDist);
+        vec3 waterBase = mix(uMidColor, uDeepColor, midToDeep);
+
+        // Multi-octave micro-ripples
+        vec2 p = vWorldPos.xz;
+        float r1 = sin(p.x * 1.25 + uTime * 1.7) * cos(p.y * 1.10 - uTime * 1.3);
+        float r2 = sin((p.x - p.y) * 1.75 + uTime * 2.1);
+        float r3 = cos((p.x * 0.7 + p.y * 1.3) * 2.4 - uTime * 2.6) * 0.5;
+        vec3 N = normalize(vWaveNormal + vec3((r1 + r3) * 0.045, 0.0, (r2 - r3) * 0.045));
+
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 L = normalize(uSunDir);
+
+        // Mirror sky reflection along reflected view vector
+        vec3 R = reflect(-V, N);
+        float rh = clamp(R.y, 0.0, 1.0);
+        vec3 skyRefl = mix(uSkyHorizonColor, uSkyReflectColor, smoothstep(0.0, 0.25, rh));
+        skyRefl = mix(skyRefl, uSkyMidColor, smoothstep(0.20, 0.55, rh));
+        skyRefl = mix(skyRefl, uSkyZenithColor, smoothstep(0.50, 0.92, rh));
+
+        // Schlick Fresnel (power 3.5 for rich mirror-like grazing reflection)
+        float ndotv = max(dot(V, N), 0.0);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 3.5);
+        vec3 waterColor = mix(waterBase, skyRefl, clamp(fresnel * 0.85, 0.0, 1.0));
+
+        // Expanding concentric ripple rings (#F6E8E2) radiating from the 4 islands
+        float rippleWave = sin(minShoreDist * 3.1 - uTime * 2.2 + r1 * 0.55);
+        float innerFoam = (1.0 - smoothstep(0.0, 1.15, abs(minShoreDist))) * 0.78;
+        float concentricRings =
+          smoothstep(0.58, 0.94, rippleWave) *
+          (1.0 - smoothstep(0.3, 6.2, minShoreDist)) *
+          smoothstep(-1.0, 0.0, minShoreDist);
+        float foam = clamp((innerFoam + concentricRings * 0.75) * foamMaskScale, 0.0, 1.0);
+        waterColor = mix(waterColor, uFoamColor, foam * 0.78);
+
+        // Warm #FFF3D6 sun specular path
+        vec3 H = normalize(L + V);
+        float specTight = pow(max(dot(N, H), 0.0), 160.0);
+        float specPath = pow(max(dot(N, H), 0.0), 20.0) * 0.20;
+        waterColor += uSunGlintColor * (specTight * 1.55 + specPath);
+
+        // Sync with scene FogExp2
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        waterColor = mix(waterColor, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(waterColor, 1.0);
+      }
+    `,
+  });
+}
+
+/**
+ * Volumetric God-Ray / Sunbeam Cone ShaderMaterial:
+ * Translucent additive cone slanting from the sky sun onto islands,
+ * fading smoothly at top/bottom and at grazing view angles.
+ */
+export function createSunbeamMaterial(
+  colorHex: string = DIORAMA_PALETTE.sunCore,
+  opacity = 0.17,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+
+      void main() {
+        vUv = uv;
+        vNormalView = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform float uOpacity;
+
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+
+      void main() {
+        // Smooth vertical fade at both ends of the cone
+        float bottomFade = smoothstep(0.0, 0.22, vUv.y);
+        float topFade = 1.0 - smoothstep(0.45, 1.0, vUv.y);
+        float verticalMask = bottomFade * topFade;
+
+        // Soft view-angle fresnel so cone edges dissolve seamlessly
+        float viewFresnel = pow(abs(dot(normalize(vNormalView), vec3(0.0, 0.0, 1.0))), 1.8);
+
+        // Gentle atmospheric shimmer
+        float shimmer = 0.78 + 0.22 * sin(vUv.x * 6.28318 * 2.0 + uTime * 0.65 + vUv.y * 2.5);
+
+        float alpha = verticalMask * viewFresnel * shimmer * uOpacity;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+}
+
+/**
+ * Sky-Style Vertical Light Pillar ShaderMaterial:
+ * Additive translucent ascension beam with vertical smoothstep fade,
+ * soft edge fresnel, and upward-scrolling light streaks.
+ */
+export function createLightPillarMaterial(
+  colorHex: string,
+  intensity = 1.25,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(colorHex) },
+      uIntensity: { value: intensity },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalDir;
+      varying vec3 vViewDir;
+
+      void main() {
+        vUv = uv;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vNormalDir = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform float uIntensity;
+
+      varying vec2 vUv;
+      varying vec3 vNormalDir;
+      varying vec3 vViewDir;
+
+      void main() {
+        float bottomFade = smoothstep(0.0, 0.14, vUv.y);
+        float topFade = 1.0 - smoothstep(0.28, 1.0, vUv.y);
+        float verticalMask = bottomFade * topFade;
+
+        float edgeFade = pow(abs(dot(normalize(vNormalDir), normalize(vViewDir))), 0.85);
+
+        float streak1 = sin(vUv.x * 6.28318 * 3.0 + vUv.y * 4.5 - uTime * 2.1) * 0.5 + 0.5;
+        float streak2 = sin(vUv.x * 6.28318 * 5.0 - vUv.y * 6.0 - uTime * 3.1) * 0.5 + 0.5;
+        float streaks = 0.55 + 0.45 * (streak1 * 0.65 + streak2 * 0.35);
+
+        float alpha = verticalMask * edgeFade * streaks * 0.48;
+        vec3 col = uColor * uIntensity * (0.85 + streaks * 0.35);
+
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+/**
+ * Drifting Golden Light-Motes / Fireflies ShaderMaterial:
+ * Soft additive particles with gentle 3D swirl/bobbing in vertex shader
+ * and radial falloff + twinkle in fragment shader.
+ */
+export function createLightMotesMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uGoldColor: { value: new THREE.Color(DIORAMA_PALETTE.flowerMote) },
+      uMistColor: { value: new THREE.Color(DIORAMA_PALETTE.cloudLit) },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+
+      attribute float aPhase;
+      attribute float aScale;
+      attribute float aColorMix;
+
+      varying float vAlpha;
+      varying float vColorMix;
+
+      void main() {
+        vColorMix = aColorMix;
+
+        vec3 pos = position;
+        pos.x += sin(uTime * 0.55 + aPhase) * 0.55;
+        pos.y += sin(uTime * 0.85 + aPhase * 1.7) * 0.45 + mod(uTime * 0.22 + aPhase, 1.4) * 0.35;
+        pos.z += cos(uTime * 0.50 + aPhase * 1.3) * 0.55;
+
+        vAlpha = 0.45 + 0.55 * (sin(uTime * 1.9 + aPhase * 3.1) * 0.5 + 0.5);
+
+        vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+        gl_PointSize = aScale * (210.0 / max(-mvPosition.z, 1.0));
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uGoldColor;
+      uniform vec3 uMistColor;
+
+      varying float vAlpha;
+      varying float vColorMix;
+
+      void main() {
+        float dist = length(gl_PointCoord - vec2(0.5));
+        float radial = smoothstep(0.5, 0.04, dist);
+        if (radial <= 0.001) discard;
+
+        vec3 col = mix(uGoldColor, uMistColor, vColorMix) * 1.28;
+        gl_FragColor = vec4(col, radial * vAlpha * 0.82);
+      }
+    `,
+  });
+}
