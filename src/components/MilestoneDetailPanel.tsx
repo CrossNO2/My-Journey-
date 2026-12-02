@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
+  Bookmark,
   Calendar,
   Check,
   CheckCircle2,
   Circle,
   Compass,
   Edit3,
+  ExternalLink,
   GitBranch,
   Pencil,
   Plus,
@@ -22,6 +24,7 @@ import {
   getStatusLabel,
   VI,
 } from '../i18n/vi';
+import type { EvidenceItem, MemoryCapsule } from '../types/companion';
 import type { Milestone, MilestoneStatus } from '../types/journey';
 import { MILESTONE_STATUSES } from '../types/journey';
 import {
@@ -44,6 +47,10 @@ import {
 interface MilestoneDetailPanelProps {
   milestone: Milestone;
   allMilestones: Milestone[];
+  memories?: MemoryCapsule[];
+  evidence?: EvidenceItem[];
+  onAddMemory?: (memory: Omit<MemoryCapsule, 'id'>) => void;
+  onDeleteMemory?: (memoryId: string) => void;
   onClose: () => void;
   onEdit: (milestone: Milestone) => void;
   onUpdateMilestone: (updated: Milestone) => void;
@@ -57,6 +64,10 @@ interface MilestoneDetailPanelProps {
 export function MilestoneDetailPanel({
   milestone,
   allMilestones,
+  memories = [],
+  evidence = [],
+  onAddMemory,
+  onDeleteMemory,
   onClose,
   onEdit,
   onUpdateMilestone,
@@ -68,6 +79,10 @@ export function MilestoneDetailPanel({
 }: MilestoneDetailPanelProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingDateInline, setEditingDateInline] = useState(false);
+  const [memoryFormOpen, setMemoryFormOpen] = useState(false);
+  const [memoryTitle, setMemoryTitle] = useState('');
+  const [memoryStory, setMemoryStory] = useState('');
+  const [memoryTags, setMemoryTags] = useState('');
   const [draftDateDisplay, setDraftDateDisplay] = useState(
     milestone.dateDisplay ||
       formatDateRange(
@@ -132,6 +147,32 @@ export function MilestoneDetailPanel({
         ),
     });
     setEditingDateInline(false);
+  };
+
+  const handleSaveMemory = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onAddMemory) return;
+    const title = memoryTitle.trim();
+    const story = memoryStory.trim();
+    if (!title && !story) return;
+
+    const tags = memoryTags
+      .split(',')
+      .map((tag) => tag.trim())
+      .filter(Boolean);
+
+    onAddMemory({
+      milestoneId: milestone.id,
+      title: title || milestone.title,
+      story,
+      dateStr: new Date().toISOString().slice(0, 10),
+      tags,
+    });
+
+    setMemoryTitle('');
+    setMemoryStory('');
+    setMemoryTags('');
+    setMemoryFormOpen(false);
   };
 
   return (
@@ -499,6 +540,156 @@ export function MilestoneDetailPanel({
               </div>
             )
           )}
+
+          {/* Memory Capsule & Linked Evidence Box */}
+          <div className="rounded-2xl border border-[#B8D4C3] bg-white p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Bookmark className="h-3.5 w-3.5 text-[#426B62]" />
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#426B62]">
+                  {VI.companion.detailBox.heading}
+                </h3>
+              </div>
+              {onAddMemory && (
+                <button
+                  type="button"
+                  onClick={() => setMemoryFormOpen((prev) => !prev)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#B8D4C3] bg-[#EAF2E8] px-2.5 py-1 text-[11px] font-semibold text-[#426B62] transition-colors hover:bg-[#DCE9DD]"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>
+                    {memoryFormOpen
+                      ? VI.companion.detailBox.cancelMemoryBtn
+                      : VI.companion.detailBox.saveMemoryBtn}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {memoryFormOpen && onAddMemory && (
+              <form
+                onSubmit={handleSaveMemory}
+                className="mt-3 space-y-2 rounded-xl border border-[#B8D4C3]/80 bg-[#F6FAF5] p-3"
+              >
+                <input
+                  type="text"
+                  value={memoryTitle}
+                  onChange={(e) => setMemoryTitle(e.target.value)}
+                  placeholder={VI.companion.detailBox.memoryTitlePlaceholder}
+                  aria-label={VI.companion.detailBox.memoryTitleLabel}
+                  className="w-full rounded-lg border border-[#B8D4C3] bg-white px-2.5 py-1.5 text-xs text-[#233834] outline-hidden focus:border-[#426B62]"
+                />
+                <textarea
+                  rows={2}
+                  value={memoryStory}
+                  onChange={(e) => setMemoryStory(e.target.value)}
+                  placeholder={VI.companion.detailBox.memoryStoryPlaceholder}
+                  aria-label={VI.companion.detailBox.memoryStoryLabel}
+                  className="w-full rounded-lg border border-[#B8D4C3] bg-white px-2.5 py-1.5 text-xs text-[#233834] outline-hidden focus:border-[#426B62]"
+                />
+                <input
+                  type="text"
+                  value={memoryTags}
+                  onChange={(e) => setMemoryTags(e.target.value)}
+                  placeholder={VI.companion.detailBox.memoryTagsPlaceholder}
+                  aria-label={VI.companion.detailBox.memoryTagsLabel}
+                  className="w-full rounded-lg border border-[#B8D4C3] bg-white px-2.5 py-1.5 text-xs text-[#233834] outline-hidden focus:border-[#426B62]"
+                />
+                <button
+                  type="submit"
+                  className="w-full cursor-pointer rounded-lg bg-[#426B62] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#34564E]"
+                >
+                  {VI.companion.detailBox.submitMemoryBtn}
+                </button>
+              </form>
+            )}
+
+            {memories.length === 0 && evidence.length === 0 ? (
+              <p className="mt-2.5 text-xs text-[#516B64]">
+                {VI.companion.detailBox.emptyBox}
+              </p>
+            ) : (
+              <div className="mt-3 space-y-3">
+                {memories.length > 0 && (
+                  <div className="space-y-2">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#516B64]">
+                      {VI.companion.detailBox.memoriesSubheading}
+                    </span>
+                    {memories.map((mem) => (
+                      <div
+                        key={mem.id}
+                        className="rounded-xl border border-[#B8D4C3]/75 bg-[#EAF2E8]/55 p-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-semibold text-[#233834]">{mem.title}</p>
+                            <span className="text-[10px] text-[#516B64]">{mem.dateStr}</span>
+                          </div>
+                          {onDeleteMemory && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteMemory(mem.id)}
+                              className="cursor-pointer rounded p-1 text-[#516B64] hover:bg-[#F9EDED] hover:text-[#8E413B]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                        {mem.story && (
+                          <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[#233834]">
+                            {mem.story}
+                          </p>
+                        )}
+                        {mem.tags.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {mem.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#426B62]"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {evidence.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#516B64]">
+                      {VI.companion.detailBox.evidenceSubheading}
+                    </span>
+                    {evidence.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[#B8D4C3]/75 bg-[#F6FAF5] px-2.5 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-[#233834]">{ev.title}</p>
+                          <p className="text-[10px] text-[#516B64]">
+                            {VI.companion.evidenceTab.types[ev.type]} · {ev.dateAchieved}
+                          </p>
+                        </div>
+                        {ev.url && (
+                          <a
+                            href={ev.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shrink-0 text-[#426B62] hover:text-[#233834]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Pinned Action Footer */}

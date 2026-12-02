@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ISLAND_TOPOLOGY, resolveGroundHeight } from '../data/worldTopology';
 import { emitNearbyMilestone, travelerLiveState } from '../store/travelerBridge';
 import type { IslandId } from '../types/journey';
+import { proceduralSfx } from '../utils/proceduralSfx';
 import type { SkyTraveler, TravelerAnimState } from './SkyTraveler';
 import type { BuiltStructure } from './StructureFactory';
 
@@ -34,6 +35,7 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
 
 export interface TravelerPhysicsOptions {
   onInteract: (milestoneId: string) => void;
+  onCall?: () => void;
 }
 
 export class TravelerPhysics {
@@ -47,10 +49,13 @@ export class TravelerPhysics {
 
   private readonly keysDown = new Set<string>();
   private readonly onInteract: (milestoneId: string) => void;
+  private readonly onCall?: () => void;
 
   private prevJumpHeld = false;
   private glideFuel = MAX_GLIDE_UPDRAFT_FUEL;
   private wasOnGround = true;
+  private wasGliding = false;
+  private waterRippleCooldown = 0;
   private autoNavTarget: THREE.Vector3 | null = null;
   private lastNearestId: string | null = null;
 
@@ -62,6 +67,7 @@ export class TravelerPhysics {
 
   constructor(options: TravelerPhysicsOptions) {
     this.onInteract = options.onInteract;
+    this.onCall = options.onCall;
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
@@ -83,6 +89,8 @@ export class TravelerPhysics {
 
     if (code === 'KeyE' && !e.repeat && this.lastNearestId !== null) {
       this.onInteract(this.lastNearestId);
+    } else if (code === 'KeyC' && !e.repeat) {
+      this.onCall?.();
     }
   };
 
@@ -157,6 +165,7 @@ export class TravelerPhysics {
         this.lastNearestId = null;
         emitNearbyMilestone(null);
       }
+      proceduralSfx.updateFlightWind(false, 0, 0);
       return;
     }
 
@@ -343,7 +352,35 @@ export class TravelerPhysics {
       this.yaw = dampAngle(this.yaw, targetYaw, 12, dt);
     }
 
-    // 8. Animation state & SkyTraveler update
+    // 8. Animation state, landing squash/ripples, flight wind SFX & SkyTraveler update
+    const landedThisFrame = this.onGround && !this.wasOnGround;
+    if (landedThisFrame) {
+      traveler.triggerLanding(ground.groundY, ground.isWater);
+      this.waterRippleCooldown = 0.18;
+    }
+
+    if (this.onGround && ground.isWater && horizSpeed > 0.6) {
+      this.waterRippleCooldown -= dt;
+      if (this.waterRippleCooldown <= 0) {
+        const backX = this.position.x - Math.sin(this.yaw) * 0.22;
+        const backZ = this.position.z - Math.cos(this.yaw) * 0.22;
+        traveler.emitRipple(backX, ground.groundY, backZ, true, 0.72);
+        this.waterRippleCooldown = 0.26;
+      }
+    } else if (!this.onGround || !ground.isWater) {
+      this.waterRippleCooldown = 0;
+    }
+
+    if (this.isGliding && !this.wasGliding) {
+      proceduralSfx.unlock();
+      proceduralSfx.playWingSpread();
+    }
+    this.wasGliding = this.isGliding;
+
+    const altitudeAboveGround = Math.max(0, this.position.y - ground.groundY);
+    const totalSpeed = Math.hypot(horizSpeed, this.velocity.y);
+    proceduralSfx.updateFlightWind(this.isGliding, totalSpeed, altitudeAboveGround);
+
     let animState: TravelerAnimState = 'IDLE';
     if (!this.onGround) {
       animState = this.isGliding ? 'GLIDE' : 'JUMP';
@@ -384,6 +421,10 @@ export class TravelerPhysics {
     if (nearestId !== this.lastNearestId) {
       this.lastNearestId = nearestId;
       emitNearbyMilestone(nearestId);
+      if (nearestId !== null) {
+        proceduralSfx.unlock();
+        proceduralSfx.playProximityChime();
+      }
     }
 
     // 10. Write UV + tier + yaw + isGliding back to travelerLiveState (0 React re-renders)
@@ -401,6 +442,7 @@ export class TravelerPhysics {
   }
 
   public dispose(): void {
+    proceduralSfx.updateFlightWind(false, 0, 0);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);

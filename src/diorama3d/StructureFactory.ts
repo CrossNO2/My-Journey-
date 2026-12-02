@@ -6,6 +6,7 @@ import {
 } from '../data/structureRegistry';
 import type { Milestone, MilestoneStatus } from '../types/journey';
 import { DIORAMA_PALETTE } from './palette';
+import { applyFresnelRimLight, type RimLightUniforms } from './shaders';
 import type { DioramaTextureSet } from './textures';
 
 export interface BuiltStructure {
@@ -16,7 +17,9 @@ export interface BuiltStructure {
   labelPos: THREE.Vector3;
   collisionRadius: number;
   interactRadius: number;
+  status: MilestoneStatus;
   setProximityGlow: (intensity: number) => void;
+  triggerCallReply: (strength?: number) => void;
   update?: (elapsed: number) => void;
 }
 
@@ -203,6 +206,7 @@ export function buildStructureForMilestone(
   milestone: Milestone,
   anchor: MilestoneSpatialAnchor,
   textures: DioramaTextureSet,
+  rimUniforms?: RimLightUniforms,
 ): BuiltStructure {
   const pos3D = anchorTo3D(anchor);
   const worldPos = new THREE.Vector3(pos3D.x, pos3D.y, pos3D.z);
@@ -270,6 +274,13 @@ export function buildStructureForMilestone(
     roughness: 0.84,
     flatShading: true,
   });
+  if (rimUniforms) {
+    applyFresnelRimLight(stoneMat, rimUniforms, 0.36);
+    applyFresnelRimLight(ruinMat, rimUniforms, 0.38);
+    applyFresnelRimLight(barkMat, rimUniforms, 0.32);
+    applyFresnelRimLight(roofMat, rimUniforms, 0.42);
+    applyFresnelRimLight(wallMat, rimUniforms, 0.42);
+  }
   const goldMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.beaconGold,
     emissive: DIORAMA_PALETTE.beaconGold,
@@ -628,23 +639,61 @@ export function buildStructureForMilestone(
   );
 
   let proximityGlow = 0;
+  let callReplyPending = false;
+  let callReplyStart = -1;
+  let callReplyPeak = 1.0;
+  let currentCallGlow = 0;
+  const CALL_REPLY_DURATION = 1.35;
 
-  const setProximityGlow = (intensity: number) => {
-    proximityGlow = THREE.MathUtils.clamp(intensity, 0, 1);
+  const applyRingAndTargets = (effectiveGlow: number, elapsed?: number) => {
     ringMat.opacity = THREE.MathUtils.clamp(
-      (milestone.status === 'Upcoming' ? 0.35 : 0.78) + proximityGlow * 0.22,
+      (milestone.status === 'Upcoming' ? 0.35 : 0.78) + effectiveGlow * 0.22,
       0,
       1,
     );
-    const ringScale = 1 + proximityGlow * 0.12;
+    const ringScale = 1 + effectiveGlow * 0.16;
     baseRing.scale.set(ringScale, ringScale, 1);
+
     glowTargets.forEach((target) => {
-      target.material.emissiveIntensity =
-        target.baseIntensity + proximityGlow * target.proximityBoost;
+      const pulse =
+        elapsed !== undefined && target.pulseAmplitude && target.pulseAmplitude > 0
+          ? Math.sin(elapsed * (target.pulseSpeed ?? 2.6)) * target.pulseAmplitude
+          : 0;
+      target.material.emissiveIntensity = Math.max(
+        0,
+        target.baseIntensity + pulse + effectiveGlow * target.proximityBoost,
+      );
     });
   };
 
+  const setProximityGlow = (intensity: number) => {
+    proximityGlow = THREE.MathUtils.clamp(intensity, 0, 1);
+    applyRingAndTargets(Math.max(proximityGlow, currentCallGlow));
+  };
+
+  const triggerCallReply = (strength = 1.0) => {
+    callReplyPending = true;
+    callReplyPeak = THREE.MathUtils.clamp(strength, 0.2, 1.4);
+  };
+
   const update = (elapsed: number) => {
+    if (callReplyPending) {
+      callReplyStart = elapsed;
+      callReplyPending = false;
+    }
+
+    if (callReplyStart >= 0) {
+      const age = elapsed - callReplyStart;
+      if (age < CALL_REPLY_DURATION) {
+        currentCallGlow = Math.sin((age / CALL_REPLY_DURATION) * Math.PI) * callReplyPeak;
+      } else {
+        currentCallGlow = 0;
+        callReplyStart = -1;
+      }
+    } else {
+      currentCallGlow = 0;
+    }
+
     animatedSpinners.forEach((item) => {
       if (item.speedX) item.obj.rotation.x = elapsed * item.speedX;
       if (item.speedY) item.obj.rotation.y = elapsed * item.speedY;
@@ -653,15 +702,8 @@ export function buildStructureForMilestone(
     animatedBobbers.forEach((item) => {
       item.obj.position.y = item.baseY + Math.sin(elapsed * item.speed) * item.amp;
     });
-    glowTargets.forEach((target) => {
-      if (target.pulseAmplitude && target.pulseAmplitude > 0) {
-        const pulse = Math.sin(elapsed * (target.pulseSpeed ?? 2.6)) * target.pulseAmplitude;
-        target.material.emissiveIntensity = Math.max(
-          0,
-          target.baseIntensity + pulse + proximityGlow * target.proximityBoost,
-        );
-      }
-    });
+
+    applyRingAndTargets(Math.max(proximityGlow, currentCallGlow), elapsed);
   };
 
   return {
@@ -672,7 +714,9 @@ export function buildStructureForMilestone(
     labelPos,
     collisionRadius: metrics.collisionRadius,
     interactRadius: metrics.interactRadius,
+    status: milestone.status,
     setProximityGlow,
+    triggerCallReply,
     update,
   };
 }

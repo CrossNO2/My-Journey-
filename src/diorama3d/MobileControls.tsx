@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Sparkles, Wind } from 'lucide-react';
+import { CircleDot, Sparkles, Wind } from 'lucide-react';
 import { VI } from '../i18n/vi';
 import { travelerLiveState } from '../store/travelerBridge';
 import type { Milestone } from '../types/journey';
@@ -7,16 +7,18 @@ import type { Milestone } from '../types/journey';
 export interface MobileControlsProps {
   nearbyMilestone: Milestone | null;
   onInteract: (milestone: Milestone) => void;
+  onCall: () => void;
 }
 
 const JOYSTICK_MAX_RADIUS = 34;
 
-export function MobileControls({ nearbyMilestone, onInteract }: MobileControlsProps) {
+export function MobileControls({ nearbyMilestone, onInteract, onCall }: MobileControlsProps) {
   const padRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const joyPointerIdRef = useRef<number | null>(null);
   const jumpPointerIdRef = useRef<number | null>(null);
   const [jumpActive, setJumpActive] = useState(false);
+  const [callActive, setCallActive] = useState(false);
 
   // Ensure activeInput is cleanly zeroed when unmounting (e.g. exiting Island Mode)
   useEffect(() => {
@@ -146,23 +148,47 @@ export function MobileControls({ nearbyMilestone, onInteract }: MobileControlsPr
             </button>
           )}
 
-          <button
-            type="button"
-            onPointerDown={handleJumpDown}
-            onPointerUp={handleJumpUp}
-            onPointerCancel={handleJumpUp}
-            style={{ touchAction: 'none' }}
-            className={`pointer-events-auto flex h-16 w-16 select-none flex-col items-center justify-center rounded-full border shadow-lg backdrop-blur-md transition-transform ${
-              jumpActive
-                ? 'scale-95 border-[#FFE89E] bg-[#426B62]/90 text-[#FFF8E7]'
-                : 'border-[#F6DDD0]/45 bg-[#221B2C]/65 text-[#FFF8F0]'
-            }`}
-          >
-            <Wind className="h-5 w-5 text-[#FFE89E]" />
-            <span className="mt-0.5 text-[10px] font-bold leading-tight">
-              {VI.dioramaControls.jumpGlide}
-            </span>
-          </button>
+          <div className="pointer-events-none flex items-end gap-2.5">
+            <button
+              type="button"
+              aria-label={VI.dioramaControls.callLightAria}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setCallActive(true);
+                onCall();
+                window.setTimeout(() => setCallActive(false), 240);
+              }}
+              style={{ touchAction: 'none' }}
+              className={`pointer-events-auto flex h-12 w-12 select-none flex-col items-center justify-center rounded-full border shadow-lg backdrop-blur-md transition-transform ${
+                callActive
+                  ? 'scale-90 border-[#FFE89E] bg-[#FFE89E]/25 text-[#FFE89E]'
+                  : 'border-[#FFE89E]/55 bg-[#221B2C]/65 text-[#FFF8F0]'
+              }`}
+            >
+              <CircleDot className="h-4 w-4 text-[#FFE89E]" />
+              <span className="mt-0.5 text-[9px] font-bold leading-none">
+                {VI.dioramaControls.callLight}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={handleJumpDown}
+              onPointerUp={handleJumpUp}
+              onPointerCancel={handleJumpUp}
+              style={{ touchAction: 'none' }}
+              className={`pointer-events-auto flex h-16 w-16 select-none flex-col items-center justify-center rounded-full border shadow-lg backdrop-blur-md transition-transform ${
+                jumpActive
+                  ? 'scale-95 border-[#FFE89E] bg-[#426B62]/90 text-[#FFF8E7]'
+                  : 'border-[#F6DDD0]/45 bg-[#221B2C]/65 text-[#FFF8F0]'
+              }`}
+            >
+              <Wind className="h-5 w-5 text-[#FFE89E]" />
+              <span className="mt-0.5 text-[10px] font-bold leading-tight">
+                {VI.dioramaControls.jumpGlide}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 

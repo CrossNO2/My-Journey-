@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyFresnelRimLight, type RimLightUniforms } from './shaders';
 
 export type TravelerAnimState = 'IDLE' | 'RUN' | 'JUMP' | 'GLIDE' | 'LAND';
 
@@ -7,6 +8,20 @@ const CAPE_WIDTH = 0.9;
 const CAPE_HEIGHT = 1.05;
 const CAPE_SEG_X = 6;
 const CAPE_SEG_Y = 8;
+const RIPPLE_POOL_SIZE = 10;
+const CALL_SPHERE_DURATION = 1.1;
+const CALL_SPHERE_MAX_RADIUS = 17.5;
+const STAR_PULSE_DURATION = 0.55;
+const LAND_SQUASH_DURATION = 0.12;
+
+interface PooledRipple {
+  mesh: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  active: boolean;
+  age: number;
+  duration: number;
+  maxScale: number;
+  baseOpacity: number;
+}
 
 /**
  * Low-poly Sky: Children of the Light inspired traveler rig with animated
@@ -20,6 +35,7 @@ export class SkyTraveler {
   public readonly rightLegPivot = new THREE.Group();
   public readonly capePivot = new THREE.Group();
   public readonly capeMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
+  public readonly hitMesh: THREE.Mesh;
 
   private readonly scene: THREE.Scene;
   private readonly starPips: THREE.Mesh[] = [];
@@ -30,12 +46,22 @@ export class SkyTraveler {
   private readonly trailSpine: THREE.Vector3[] = [];
   private readonly trailPositions: Float32Array;
 
+  // Preallocated Sky Call sphere & pooled ground/water ripples
+  private readonly callSphereGeo: THREE.SphereGeometry;
+  private readonly callSphereMat: THREE.MeshBasicMaterial;
+  private readonly callSphereMesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  private readonly ripplePool: PooledRipple[] = [];
+  private rippleCursor = 0;
+
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
   private state: TravelerAnimState = 'IDLE';
   private wingSpread = 0;
   private runCycle = 0;
   private landTimer = 0;
+  private squashTimer = 0;
+  private callTimer = 0;
+  private starPulseTimer = 0;
   private trailInit = false;
 
   // Reusable scratch vectors to avoid per-frame allocations
@@ -44,7 +70,7 @@ export class SkyTraveler {
   private readonly tmpSide = new THREE.Vector3();
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, rimUniforms?: RimLightUniforms) {
     this.scene = scene;
     this.rootGroup.name = 'SkyTravelerRoot';
     this.rootGroup.add(this.bodyPivot);
@@ -173,6 +199,9 @@ export class SkyTraveler {
       side: THREE.DoubleSide,
       flatShading: true,
     });
+    if (rimUniforms) {
+      applyFresnelRimLight(capeMat, rimUniforms, 0.58);
+    }
     this.capeMesh = new THREE.Mesh(capeGeo, capeMat);
     this.capeMesh.castShadow = true;
     this.capePivot.position.set(0, 0.9, -0.14);
@@ -226,7 +255,64 @@ export class SkyTraveler {
     this.scene.add(this.rootGroup);
     this.scene.add(this.trailMesh);
 
+    // ---- Invisible Tap Hit Sphere for 3D Call Trigger ----
+    const hitGeo = new THREE.SphereGeometry(0.68, 10, 8);
+    const hitMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.hitMesh = new THREE.Mesh(hitGeo, hitMat);
+    this.hitMesh.position.set(0, 0.72, 0);
+    this.hitMesh.userData = { isTraveler: true };
+    this.bodyPivot.add(this.hitMesh);
+
+    // ---- Preallocated Sky Call Expanding Sphere ----
+    this.callSphereGeo = new THREE.SphereGeometry(1, 20, 14);
+    this.callSphereMat = new THREE.MeshBasicMaterial({
+      color: '#FFE89E',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.callSphereMesh = new THREE.Mesh(this.callSphereGeo, this.callSphereMat);
+    this.callSphereMesh.visible = false;
+    this.scene.add(this.callSphereMesh);
+
+    // ---- Preallocated Ripple Ring Pool (10 meshes, zero RAF allocations) ----
+    const rippleGeo = new THREE.RingGeometry(0.16, 0.24, 24);
+    rippleGeo.rotateX(-Math.PI / 2);
+    this.disposables.push(rippleGeo);
+
+    for (let i = 0; i < RIPPLE_POOL_SIZE; i += 1) {
+      const rippleMat = new THREE.MeshBasicMaterial({
+        color: '#AEE8F5',
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const rippleMesh = new THREE.Mesh(rippleGeo, rippleMat);
+      rippleMesh.visible = false;
+      this.scene.add(rippleMesh);
+      this.disposables.push(rippleMat);
+      this.ripplePool.push({
+        mesh: rippleMesh,
+        active: false,
+        age: 0,
+        duration: 0.6,
+        maxScale: 2.0,
+        baseOpacity: 0.45,
+      });
+    }
+
     this.disposables.push(
+      hitGeo,
+      hitMat,
+      this.callSphereGeo,
+      this.callSphereMat,
       torsoGeo,
       tunicMat,
       collarGeo,
@@ -258,8 +344,66 @@ export class SkyTraveler {
   public setState(nextState: TravelerAnimState): void {
     if (nextState === 'LAND' && this.state !== 'LAND') {
       this.landTimer = 0.22;
+      this.squashTimer = LAND_SQUASH_DURATION;
     }
     this.state = nextState;
+  }
+
+  public triggerLanding(groundY: number, isWater: boolean): void {
+    this.squashTimer = LAND_SQUASH_DURATION;
+    this.landTimer = 0.22;
+    this.emitRipple(
+      this.rootGroup.position.x,
+      groundY,
+      this.rootGroup.position.z,
+      isWater,
+      1.15,
+    );
+  }
+
+  public triggerCall(): void {
+    this.callTimer = CALL_SPHERE_DURATION;
+    this.starPulseTimer = STAR_PULSE_DURATION;
+    this.callSphereMesh.position.set(
+      this.rootGroup.position.x,
+      this.rootGroup.position.y + 0.78,
+      this.rootGroup.position.z,
+    );
+    this.callSphereMesh.scale.setScalar(0.35);
+    this.callSphereMat.opacity = 0.42;
+    this.callSphereMesh.visible = true;
+  }
+
+  public emitRipple(
+    x: number,
+    y: number,
+    z: number,
+    isWater: boolean,
+    strength = 1.0,
+  ): void {
+    let slot: PooledRipple | null = null;
+    for (let i = 0; i < this.ripplePool.length; i += 1) {
+      if (!this.ripplePool[i].active) {
+        slot = this.ripplePool[i];
+        break;
+      }
+    }
+    if (!slot) {
+      slot = this.ripplePool[this.rippleCursor % this.ripplePool.length];
+      this.rippleCursor += 1;
+    }
+
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = isWater ? 0.85 : 0.46;
+    slot.maxScale = (isWater ? 2.8 : 2.0) * strength;
+    slot.baseOpacity = isWater ? 0.56 : 0.42;
+
+    slot.mesh.position.set(x, y + 0.03, z);
+    slot.mesh.scale.setScalar(0.45);
+    slot.mesh.material.color.set(isWater ? '#AEE8F5' : '#FFF4C8');
+    slot.mesh.material.opacity = slot.baseOpacity;
+    slot.mesh.visible = true;
   }
 
   public setCapeStarCount(count: number): void {
@@ -280,6 +424,48 @@ export class SkyTraveler {
     if (this.landTimer > 0) {
       this.landTimer = Math.max(0, this.landTimer - dt);
     }
+    if (this.squashTimer > 0) {
+      this.squashTimer = Math.max(0, this.squashTimer - dt);
+    }
+    if (this.callTimer > 0) {
+      this.callTimer = Math.max(0, this.callTimer - dt);
+      const progress = 1 - this.callTimer / CALL_SPHERE_DURATION;
+      const radius = 0.35 + (1 - Math.pow(1 - progress, 2.2)) * CALL_SPHERE_MAX_RADIUS;
+      this.callSphereMesh.scale.setScalar(radius);
+      this.callSphereMat.opacity = Math.sin(progress * Math.PI) * 0.38;
+      if (this.callTimer <= 0) {
+        this.callSphereMesh.visible = false;
+        this.callSphereMat.opacity = 0;
+      }
+    }
+    if (this.starPulseTimer > 0) {
+      this.starPulseTimer = Math.max(0, this.starPulseTimer - dt);
+      const pulse = Math.sin((this.starPulseTimer / STAR_PULSE_DURATION) * Math.PI);
+      const mult = 1 + pulse * 0.78;
+      for (let i = 0; i < this.starPips.length; i += 1) {
+        this.starPips[i].scale.set(0.85 * mult, 1.25 * mult, 0.45 * mult);
+      }
+    } else {
+      for (let i = 0; i < this.starPips.length; i += 1) {
+        this.starPips[i].scale.set(0.85, 1.25, 0.45);
+      }
+    }
+
+    for (let i = 0; i < this.ripplePool.length; i += 1) {
+      const r = this.ripplePool[i];
+      if (!r.active) continue;
+      r.age += dt;
+      const p = r.age / r.duration;
+      if (p >= 1) {
+        r.active = false;
+        r.mesh.visible = false;
+        r.mesh.material.opacity = 0;
+      } else {
+        const s = 0.45 + (1 - Math.pow(1 - p, 2)) * r.maxScale;
+        r.mesh.scale.setScalar(s);
+        r.mesh.material.opacity = r.baseOpacity * (1 - p);
+      }
+    }
 
     const activeState: TravelerAnimState =
       this.landTimer > 0 && this.state === 'IDLE' ? 'LAND' : this.state;
@@ -292,6 +478,7 @@ export class SkyTraveler {
     let targetBodyY = 0;
     let targetBodyPitch = 0;
     let targetScaleY = 1;
+    let targetScaleXZ = 1;
     let targetCapePitch = 0.16;
     let leftLegRot = 0;
     let rightLegRot = 0;
@@ -309,7 +496,8 @@ export class SkyTraveler {
       rightLegRot = -stride;
     } else if (activeState === 'JUMP') {
       targetBodyPitch = -0.08;
-      targetScaleY = 1.06;
+      targetScaleY = 1.08;
+      targetScaleXZ = 0.95;
       targetCapePitch = 0.45;
       leftLegRot = 0.28;
       rightLegRot = -0.22;
@@ -321,8 +509,17 @@ export class SkyTraveler {
       rightLegRot = -0.28;
     } else if (activeState === 'LAND') {
       targetBodyY = -0.06;
-      targetScaleY = 0.9;
+      targetScaleY = 0.86;
+      targetScaleXZ = 1.1;
       targetCapePitch = 0.28;
+    }
+
+    // ~0.12s landing squash & stretch overrides scale smoothly even when running
+    if (this.squashTimer > 0) {
+      const t = 1 - this.squashTimer / LAND_SQUASH_DURATION;
+      const squashAmt = Math.sin(t * Math.PI);
+      targetScaleY = 1 - squashAmt * 0.22;
+      targetScaleXZ = 1 + squashAmt * 0.15;
     }
 
     this.bodyPivot.position.y = THREE.MathUtils.damp(
@@ -337,7 +534,10 @@ export class SkyTraveler {
       10,
       dt,
     );
-    this.bodyPivot.scale.y = THREE.MathUtils.damp(this.bodyPivot.scale.y, targetScaleY, 14, dt);
+    this.bodyPivot.scale.y = THREE.MathUtils.damp(this.bodyPivot.scale.y, targetScaleY, 22, dt);
+    const nextScaleXZ = THREE.MathUtils.damp(this.bodyPivot.scale.x, targetScaleXZ, 22, dt);
+    this.bodyPivot.scale.x = nextScaleXZ;
+    this.bodyPivot.scale.z = nextScaleXZ;
     this.capePivot.rotation.x = THREE.MathUtils.damp(
       this.capePivot.rotation.x,
       targetCapePitch,
@@ -452,6 +652,11 @@ export class SkyTraveler {
   public dispose(): void {
     this.scene.remove(this.rootGroup);
     this.scene.remove(this.trailMesh);
+    this.scene.remove(this.callSphereMesh);
+    for (let i = 0; i < this.ripplePool.length; i += 1) {
+      this.scene.remove(this.ripplePool[i].mesh);
+    }
+    this.ripplePool.length = 0;
     for (const item of this.disposables) {
       item.dispose();
     }

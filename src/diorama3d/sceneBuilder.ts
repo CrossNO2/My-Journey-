@@ -9,12 +9,19 @@ import { resolveGroundHeight } from '../data/worldTopology';
 import type { IslandId, Milestone } from '../types/journey';
 import { DIORAMA_PALETTE } from './palette';
 import {
+  applyFresnelRimLight,
   createLightMotesMaterial,
   createLightPillarMaterial,
   createSkyDomeMaterial,
   createSunbeamMaterial,
   createWaterMaterial,
+  type RimLightUniforms,
 } from './shaders';
+import {
+  createAuroraRibbon,
+  createSkyStars,
+  type SkyAtmosphere,
+} from './SkyAtmosphere';
 import { buildStructureForMilestone, type BuiltStructure } from './StructureFactory';
 import { createDioramaTextures, type PbrTextureBundle } from './textures';
 
@@ -37,13 +44,28 @@ export interface MilestonePinEntry {
   hitMesh: THREE.Mesh;
 }
 
+export interface TravelerBirdGuideState {
+  active: boolean;
+  position: THREE.Vector3;
+  yaw: number;
+  isGliding: boolean;
+}
+
+export interface SteppingStoneGroup {
+  islandId: IslandId;
+  mesh: THREE.InstancedMesh;
+  positions: THREE.Vector3[];
+}
+
 export interface DioramaWorldHandle {
   islandGroups: Record<IslandId, IslandGroupEntry>;
   milestonePins: MilestonePinEntry[];
   structures: Map<string, BuiltStructure>;
+  steppingStones: SteppingStoneGroup[];
   currentBeaconPos: THREE.Vector3;
   graduationAnchor: THREE.Vector3;
-  update: (elapsed: number) => void;
+  setBirdsGraduationSwirl: (amount: number) => void;
+  update: (elapsed: number, dt?: number, travelerState?: TravelerBirdGuideState) => void;
   dispose: () => void;
 }
 
@@ -87,6 +109,7 @@ function createExtrudedLayer(
   roughness = 0.88,
   pbrTextures?: PbrTextureBundle,
   bumpScale = 0.18,
+  rimUniforms?: RimLightUniforms,
 ): THREE.Mesh {
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth,
@@ -107,6 +130,9 @@ function createExtrudedLayer(
     metalness: 0.03,
     flatShading: !pbrTextures,
   });
+  if (rimUniforms) {
+    applyFresnelRimLight(mat, rimUniforms, 0.36);
+  }
   const mesh = new THREE.Mesh(geo, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
@@ -195,6 +221,7 @@ function createChevronBirdGeometry(): THREE.BufferGeometry {
 export interface BuildDioramaOptions {
   isMobile?: boolean;
   birdCount?: number;
+  skyAtmosphere?: SkyAtmosphere;
 }
 
 /**
@@ -207,6 +234,7 @@ export function buildDioramaWorld(
 ): DioramaWorldHandle {
   const worldRoot = new THREE.Group();
   scene.add(worldRoot);
+  const rimUniforms = options?.skyAtmosphere?.rimUniforms;
 
   // Cached procedural PBR textures for this world build
   const textures = createDioramaTextures();
@@ -310,6 +338,7 @@ export function buildDioramaWorld(
     0.92,
     textures.stone,
     0.24,
+    rimUniforms,
   );
   foundLower.position.y = -1.1;
   foundationGroup.add(foundLower);
@@ -323,6 +352,7 @@ export function buildDioramaWorld(
     0.88,
     textures.stone,
     0.2,
+    rimUniforms,
   );
   foundUpper.position.y = 0.05;
   foundationGroup.add(foundUpper);
@@ -336,6 +366,7 @@ export function buildDioramaWorld(
     0.9,
     textures.moss,
     0.16,
+    rimUniforms,
   );
   foundGrass.position.y = 0.95;
   foundationGroup.add(foundGrass);
@@ -504,6 +535,7 @@ export function buildDioramaWorld(
     0.92,
     textures.stone,
     0.24,
+    rimUniforms,
   );
   arenaLower.position.y = -1.6;
   arenaGroup.add(arenaLower);
@@ -517,6 +549,7 @@ export function buildDioramaWorld(
     0.88,
     textures.stone,
     0.2,
+    rimUniforms,
   );
   arenaStoneBase.position.y = 0.0;
   arenaGroup.add(arenaStoneBase);
@@ -530,6 +563,7 @@ export function buildDioramaWorld(
     0.92,
     textures.moss,
     0.18,
+    rimUniforms,
   );
   arenaPlateau.position.y = 1.02;
   arenaGroup.add(arenaPlateau);
@@ -670,20 +704,27 @@ export function buildDioramaWorld(
     bumpScale: 0.18,
     roughness: 0.88,
   });
+  if (rimUniforms) {
+    applyFresnelRimLight(cloudRockMat, rimUniforms, 0.36);
+  }
   const lowerRock = new THREE.Mesh(lowerRockGeo, cloudRockMat);
   lowerRock.position.y = -1.6;
   lowerRock.castShadow = true;
   lowerCloudTier.add(lowerRock);
 
+  const lowerGrassMat = new THREE.MeshStandardMaterial({
+    color: DIORAMA_PALETTE.grassSunlit,
+    map: textures.moss.map,
+    bumpMap: textures.moss.bumpMap,
+    bumpScale: 0.14,
+    roughness: 0.86,
+  });
+  if (rimUniforms) {
+    applyFresnelRimLight(lowerGrassMat, rimUniforms, 0.36);
+  }
   const lowerGrass = new THREE.Mesh(
     new THREE.CylinderGeometry(4.7, 4.4, 0.45, 9),
-    new THREE.MeshStandardMaterial({
-      color: DIORAMA_PALETTE.grassSunlit,
-      map: textures.moss.map,
-      bumpMap: textures.moss.bumpMap,
-      bumpScale: 0.14,
-      roughness: 0.86,
-    }),
+    lowerGrassMat,
   );
   lowerGrass.position.y = 0.2;
   lowerGrass.receiveShadow = true;
@@ -702,15 +743,19 @@ export function buildDioramaWorld(
   upperRock.castShadow = true;
   upperCloudTier.add(upperRock);
 
+  const upperGrassMat = new THREE.MeshStandardMaterial({
+    color: DIORAMA_PALETTE.grassMid,
+    map: textures.moss.map,
+    bumpMap: textures.moss.bumpMap,
+    bumpScale: 0.14,
+    roughness: 0.86,
+  });
+  if (rimUniforms) {
+    applyFresnelRimLight(upperGrassMat, rimUniforms, 0.36);
+  }
   const upperGrass = new THREE.Mesh(
     new THREE.CylinderGeometry(4.3, 4.0, 0.45, 9),
-    new THREE.MeshStandardMaterial({
-      color: DIORAMA_PALETTE.grassMid,
-      map: textures.moss.map,
-      bumpMap: textures.moss.bumpMap,
-      bumpScale: 0.14,
-      roughness: 0.86,
-    }),
+    upperGrassMat,
   );
   upperGrass.position.y = 0.2;
   upperGrass.receiveShadow = true;
@@ -856,6 +901,7 @@ export function buildDioramaWorld(
     0.92,
     textures.stone,
     0.24,
+    rimUniforms,
   );
   aiLower.position.y = -1.6;
   aiGroup.add(aiLower);
@@ -869,6 +915,7 @@ export function buildDioramaWorld(
     0.88,
     textures.stone,
     0.2,
+    rimUniforms,
   );
   aiStone.position.y = -0.05;
   aiGroup.add(aiStone);
@@ -882,6 +929,7 @@ export function buildDioramaWorld(
     0.88,
     textures.moss,
     0.16,
+    rimUniforms,
   );
   aiTop.position.y = 0.88;
   aiGroup.add(aiTop);
@@ -901,6 +949,10 @@ export function buildDioramaWorld(
     roughness: 0.6,
     flatShading: true,
   });
+  if (rimUniforms) {
+    applyFresnelRimLight(rockSlopeMat, rimUniforms, 0.36);
+    applyFresnelRimLight(snowCapMat, rimUniforms, 0.48);
+  }
 
   const peaks: Array<[number, number, number, number]> = [
     [2.6, -2.2, 3.6, 6.2], // Highest Graduation Peak
@@ -1071,7 +1123,7 @@ export function buildDioramaWorld(
     const anchor = resolveMilestoneAnchor(milestone, milestones);
     anchorsByIsland[anchor.islandId].push(anchor);
 
-    const built = buildStructureForMilestone(milestone, anchor, textures);
+    const built = buildStructureForMilestone(milestone, anchor, textures, rimUniforms);
     worldRoot.add(built.group);
     structures.set(milestone.id, built);
 
@@ -1102,12 +1154,14 @@ export function buildDioramaWorld(
   // Build 3D stepping-stone trails along each island's ordered milestone anchors
   const steppingStoneGeo = new THREE.CylinderGeometry(0.26, 0.32, 0.09, 7);
   const steppingStoneMat = new THREE.MeshStandardMaterial({
-    color: DIORAMA_PALETTE.cliffHighlight,
+    color: '#ffffff',
     map: textures.stone.map,
     bumpMap: textures.stone.bumpMap,
     bumpScale: 0.08,
     roughness: 0.88,
   });
+  const baseStoneColor = new THREE.Color(DIORAMA_PALETTE.cliffHighlight);
+  const steppingStones: SteppingStoneGroup[] = [];
   const dummy = new THREE.Object3D();
 
   (Object.keys(anchorsByIsland) as IslandId[]).forEach((islandId) => {
@@ -1132,6 +1186,7 @@ export function buildDioramaWorld(
     );
     instancedStones.receiveShadow = true;
     instancedStones.castShadow = true;
+    const stonePositions: THREE.Vector3[] = [];
 
     for (let i = 0; i < stoneCount; i += 1) {
       const t = stoneCount === 1 ? 0.5 : i / (stoneCount - 1);
@@ -1143,8 +1198,14 @@ export function buildDioramaWorld(
       dummy.scale.set(scaleXZ, 1, scaleXZ * 0.9);
       dummy.updateMatrix();
       instancedStones.setMatrixAt(i, dummy.matrix);
+      instancedStones.setColorAt(i, baseStoneColor);
+      stonePositions.push(new THREE.Vector3(pt.x, groundY + 0.04, pt.z));
     }
     instancedStones.instanceMatrix.needsUpdate = true;
+    if (instancedStones.instanceColor) {
+      instancedStones.instanceColor.needsUpdate = true;
+    }
+    steppingStones.push({ islandId, mesh: instancedStones, positions: stonePositions });
     worldRoot.add(instancedStones);
   });
 
@@ -1235,6 +1296,7 @@ export function buildDioramaWorld(
 
   // ==================== 9c. VOLUMETRIC SUNBEAMS / GOD-RAYS ====================
   const sunbeamMaterials: THREE.ShaderMaterial[] = [];
+  const sunbeamEntries: Array<{ material: THREE.ShaderMaterial; baseOpacity: number }> = [];
   const sunbeamConfigs: Array<{ target: THREE.Vector3; radiusTop: number; radiusBottom: number; height: number; opacity: number }> = [
     { target: islandAnchors.foundation.clone().add(new THREE.Vector3(0, 1.5, 0)), radiusTop: 2.2, radiusBottom: 7.5, height: 42, opacity: 0.14 },
     { target: islandAnchors.arena.clone().add(new THREE.Vector3(0, 2.0, 0)), radiusTop: 2.0, radiusBottom: 6.8, height: 42, opacity: 0.13 },
@@ -1248,11 +1310,102 @@ export function buildDioramaWorld(
   sunbeamConfigs.forEach((cfg) => {
     const beamMat = createSunbeamMaterial(DIORAMA_PALETTE.sunCore, cfg.opacity);
     sunbeamMaterials.push(beamMat);
+    sunbeamEntries.push({ material: beamMat, baseOpacity: cfg.opacity });
     const beamGeo = new THREE.CylinderGeometry(cfg.radiusTop, cfg.radiusBottom, cfg.height, 24, 1, true);
     const beamMesh = new THREE.Mesh(beamGeo, beamMat);
     beamMesh.quaternion.copy(beamQuat);
     beamMesh.position.copy(cfg.target).addScaledVector(SUN_DIRECTION, cfg.height * 0.42);
     worldRoot.add(beamMesh);
+  });
+
+  // ==================== 9c-2. TWILIGHT STARS & AURORA RIBBON ====================
+  const { points: skyStarsPoints, material: starsMat } = createSkyStars(
+    options?.isMobile ? 200 : 340,
+  );
+  worldRoot.add(skyStarsPoints);
+
+  const { mesh: auroraMesh, material: auroraMat } = createAuroraRibbon(
+    islandAnchors['ai-frontier'],
+  );
+  worldRoot.add(auroraMesh);
+
+  // ==================== 9c-3. DRIFTING STYLIZED CLOUD LAYER (INSTANCED) ====================
+  interface DriftingCloudPuff {
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    scaleX: number;
+    scaleY: number;
+    scaleZ: number;
+    driftRadius: number;
+    driftSpeed: number;
+    bobAmp: number;
+    phase: number;
+    rotY: number;
+  }
+
+  const driftingCloudAnchorCenters: Array<{ x: number; y: number; z: number; spread: number; count: number }> = [
+    // Around tier 2 of Vương Quốc Trên Mây
+    {
+      x: islandAnchors.cloud.x + 3.2,
+      y: islandAnchors.cloud.y + 1.8,
+      z: islandAnchors.cloud.z - 1.2,
+      spread: 6.4,
+      count: 14,
+    },
+    // Below island rims
+    { x: islandAnchors.foundation.x, y: -1.4, z: islandAnchors.foundation.z + 1.0, spread: 10.5, count: 10 },
+    { x: islandAnchors.arena.x, y: -1.2, z: islandAnchors.arena.z, spread: 10.0, count: 10 },
+    { x: islandAnchors['ai-frontier'].x, y: -1.3, z: islandAnchors['ai-frontier'].z, spread: 10.2, count: 10 },
+  ];
+
+  const driftingCloudPuffs: DriftingCloudPuff[] = [];
+  driftingCloudAnchorCenters.forEach((zone, zIdx) => {
+    for (let i = 0; i < zone.count; i += 1) {
+      const angle = (i / zone.count) * Math.PI * 2 + zIdx * 0.7 + nextRand() * 0.45;
+      const dist = zone.spread * (0.72 + nextRand() * 0.42);
+      const baseScale = 1.05 + nextRand() * 1.15;
+      driftingCloudPuffs.push({
+        baseX: zone.x + Math.cos(angle) * dist,
+        baseY: zone.y + (nextRand() - 0.5) * 1.4,
+        baseZ: zone.z + Math.sin(angle) * dist,
+        scaleX: baseScale * (1.2 + nextRand() * 0.55),
+        scaleY: baseScale * (0.55 + nextRand() * 0.25),
+        scaleZ: baseScale * (0.95 + nextRand() * 0.45),
+        driftRadius: 0.45 + nextRand() * 0.65,
+        driftSpeed: 0.14 + nextRand() * 0.14,
+        bobAmp: 0.16 + nextRand() * 0.18,
+        phase: nextRand() * Math.PI * 2,
+        rotY: nextRand() * Math.PI * 2,
+      });
+    }
+  });
+
+  const driftingCloudGeo = new THREE.IcosahedronGeometry(1.0, 1);
+  const driftingCloudMat = new THREE.MeshStandardMaterial({
+    color: DIORAMA_PALETTE.cloudLit,
+    roughness: 0.94,
+    metalness: 0.0,
+    transparent: true,
+    opacity: 0.76,
+    flatShading: true,
+  });
+  const driftingCloudInstanced = new THREE.InstancedMesh(
+    driftingCloudGeo,
+    driftingCloudMat,
+    driftingCloudPuffs.length,
+  );
+  driftingCloudInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  worldRoot.add(driftingCloudInstanced);
+  const cloudDummy = new THREE.Object3D();
+
+  options?.skyAtmosphere?.bindWorldMaterials({
+    skyDomeMat,
+    waterMat: seaMat,
+    sunbeamEntries,
+    starsMat,
+    auroraMat,
+    cloudMat: driftingCloudMat,
   });
 
   // ==================== 9d. FLOCKING LUMINOUS LIGHT-BIRDS ====================
@@ -1285,6 +1438,13 @@ export function buildDioramaWorld(
     phase: number;
     scale: number;
     flapSpeed: number;
+    companionBlend: number;
+    companionTimer: number;
+    companionCooldown: number;
+    wingSide: -1 | 1;
+    wingSlot: number;
+    currentPos: THREE.Vector3;
+    initialized: boolean;
   }
 
   const birdOrbits: BirdOrbitParams[] = [];
@@ -1301,13 +1461,41 @@ export function buildDioramaWorld(
       phase: nextRand() * Math.PI * 2,
       scale: 0.7 + nextRand() * 0.75,
       flapSpeed: 6.5 + nextRand() * 4.5,
+      companionBlend: 0,
+      companionTimer: 0,
+      companionCooldown: 0,
+      wingSide: i % 2 === 0 ? 1 : -1,
+      wingSlot: 0,
+      currentPos: new THREE.Vector3(),
+      initialized: false,
     });
   }
 
   // Preallocated scratch objects for zero per-frame GC
   const birdDummy = new THREE.Object3D();
   const birdPos = new THREE.Vector3();
+  const birdOrbitPos = new THREE.Vector3();
   const birdLookTarget = new THREE.Vector3();
+  const birdWingTarget = new THREE.Vector3();
+  const birdCompanionLook = new THREE.Vector3();
+  const travelerFwd = new THREE.Vector3();
+  const travelerRight = new THREE.Vector3();
+  const MAX_COMPANION_BIRDS = Math.min(7, Math.max(5, Math.floor(birdCount * 0.15)));
+  const BIRD_ATTRACT_RADIUS_SQ = 22 * 22;
+  const bestCandidateIdx = new Int32Array(8);
+  const bestCandidateDistSq = new Float32Array(8);
+  const birdCenterVec = new THREE.Vector3();
+  const baseBirdColor = new THREE.Color(DIORAMA_PALETTE.birdBody);
+  const goldBirdColor = new THREE.Color('#FFE89E');
+  const baseBirdEmissive = new THREE.Color(DIORAMA_PALETTE.birdTrail);
+  const goldBirdEmissive = new THREE.Color('#FFD166');
+  let birdGraduationSwirl = 0;
+  const setBirdsGraduationSwirl = (amount: number) => {
+    birdGraduationSwirl = THREE.MathUtils.clamp(amount, 0, 1);
+    birdMat.color.copy(baseBirdColor).lerp(goldBirdColor, birdGraduationSwirl);
+    birdMat.emissive.copy(baseBirdEmissive).lerp(goldBirdEmissive, birdGraduationSwirl);
+    birdMat.emissiveIntensity = 0.72 + birdGraduationSwirl * 0.45;
+  };
 
   // ==================== 10. ISLAND METADATA & CAMERA OFFSETS ====================
   const islandGroups: Record<IslandId, IslandGroupEntry> = {
@@ -1346,7 +1534,12 @@ export function buildDioramaWorld(
   };
 
   // ==================== 11. ANIMATION UPDATE & DISPOSE ====================
-  const update = (elapsed: number) => {
+  const update = (
+    elapsed: number,
+    dt = 0.016,
+    travelerState?: TravelerBirdGuideState,
+  ) => {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     // Update GLSL shader uniforms (Sky Dome, Water, Light Pillars, Sunbeams, Light-Motes)
     skyDomeMat.uniforms.uTime.value = elapsed;
     seaMat.uniforms.uTime.value = elapsed;
@@ -1358,30 +1551,136 @@ export function buildDioramaWorld(
       sunbeamMaterials[i].uniforms.uTime.value = elapsed;
     }
 
-    // Update flocking luminous light-birds in rising helical orbits
+    // Attract 5-8 nearest birds to fly alongside SkyTraveler's cape wings when gliding
+    const canGuideBirds = Boolean(travelerState && travelerState.active && travelerState.isGliding);
+    if (travelerState && travelerState.active) {
+      travelerFwd.set(Math.sin(travelerState.yaw), 0, Math.cos(travelerState.yaw));
+      travelerRight.set(Math.cos(travelerState.yaw), 0, -Math.sin(travelerState.yaw));
+    }
+
+    if (canGuideBirds && travelerState) {
+      let activeCompanions = 0;
+      for (let i = 0; i < birdCount; i += 1) {
+        if (birdOrbits[i].companionTimer > 0) {
+          activeCompanions += 1;
+        }
+      }
+
+      const needed = MAX_COMPANION_BIRDS - activeCompanions;
+      if (needed > 0) {
+        for (let k = 0; k < needed; k += 1) {
+          bestCandidateIdx[k] = -1;
+          bestCandidateDistSq[k] = BIRD_ATTRACT_RADIUS_SQ;
+        }
+
+        for (let i = 0; i < birdCount; i += 1) {
+          const b = birdOrbits[i];
+          if (!b.initialized || b.companionTimer > 0 || b.companionCooldown > 0) continue;
+          const dx = b.currentPos.x - travelerState.position.x;
+          const dy = b.currentPos.y - travelerState.position.y;
+          const dz = b.currentPos.z - travelerState.position.z;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq >= bestCandidateDistSq[needed - 1]) continue;
+
+          let insertAt = needed - 1;
+          while (insertAt > 0 && dSq < bestCandidateDistSq[insertAt - 1]) {
+            bestCandidateDistSq[insertAt] = bestCandidateDistSq[insertAt - 1];
+            bestCandidateIdx[insertAt] = bestCandidateIdx[insertAt - 1];
+            insertAt -= 1;
+          }
+          bestCandidateDistSq[insertAt] = dSq;
+          bestCandidateIdx[insertAt] = i;
+        }
+
+        for (let k = 0; k < needed; k += 1) {
+          const idx = bestCandidateIdx[k];
+          if (idx < 0) break;
+          const b = birdOrbits[idx];
+          const slotIndex = activeCompanions + k;
+          b.companionTimer = 3.2 + (idx % 3) * 0.35;
+          b.wingSide = slotIndex % 2 === 0 ? 1 : -1;
+          b.wingSlot = Math.floor(slotIndex / 2);
+        }
+      }
+    }
+
+    // Update flocking luminous light-birds in rising helical orbits + wing-companion blend
+    const posFollowAlpha = 1 - Math.exp(-7.2 * safeDt);
     for (let i = 0; i < birdCount; i += 1) {
       const b = birdOrbits[i];
-      const center = birdFlockCenters[b.centerIdx];
-      const theta = b.phase + elapsed * b.angularSpeed;
-      const helixCycle = ((elapsed * 0.09 + b.phase * 0.15) % 1 + 1) % 1;
-      const r = b.baseRadius + Math.sin(elapsed * 0.6 + b.phase) * 0.85;
-      const y = center.y + b.baseHeight + helixCycle * b.heightSpan + Math.sin(elapsed * 1.4 + b.phase) * 0.45;
+      const baseCenter = birdFlockCenters[b.centerIdx];
+      const summitCenter = birdFlockCenters[0];
+      if (birdGraduationSwirl > 0.001) {
+        birdCenterVec.lerpVectors(baseCenter, summitCenter, birdGraduationSwirl * 0.85);
+      } else {
+        birdCenterVec.copy(baseCenter);
+      }
+      const swirlSpeedMul = 1 + birdGraduationSwirl * 0.45;
+      const theta = b.phase + elapsed * b.angularSpeed * swirlSpeedMul;
+      const helixCycle = ((elapsed * (0.09 + birdGraduationSwirl * 0.08) + b.phase * 0.15) % 1 + 1) % 1;
+      const r =
+        (b.baseRadius * (1 - birdGraduationSwirl * 0.25) +
+          Math.sin(elapsed * 0.6 + b.phase) * 0.85);
+      const y =
+        birdCenterVec.y +
+        b.baseHeight +
+        birdGraduationSwirl * 3.8 +
+        helixCycle * (b.heightSpan + birdGraduationSwirl * 4.5) +
+        Math.sin(elapsed * 1.4 + b.phase) * 0.45;
 
-      birdPos.set(
-        center.x + Math.cos(theta) * r,
+      birdOrbitPos.set(
+        birdCenterVec.x + Math.cos(theta) * r,
         y,
-        center.z + Math.sin(theta) * r,
+        birdCenterVec.z + Math.sin(theta) * r,
       );
 
       // Look ahead along tangent direction
       const nextTheta = theta + (b.angularSpeed >= 0 ? 0.08 : -0.08);
       birdLookTarget.set(
-        center.x + Math.cos(nextTheta) * r,
-        y + 0.08,
-        center.z + Math.sin(nextTheta) * r,
+        birdCenterVec.x + Math.cos(nextTheta) * r,
+        y + 0.08 + birdGraduationSwirl * 0.22,
+        birdCenterVec.z + Math.sin(nextTheta) * r,
       );
 
-      birdDummy.position.copy(birdPos);
+      if (b.companionCooldown > 0) {
+        b.companionCooldown = Math.max(0, b.companionCooldown - safeDt);
+      }
+      if (b.companionTimer > 0) {
+        b.companionTimer = Math.max(0, b.companionTimer - safeDt);
+        if (b.companionTimer === 0) {
+          b.companionCooldown = 3.0;
+        }
+        b.companionBlend = THREE.MathUtils.damp(b.companionBlend, 1, 3.8, safeDt);
+      } else {
+        b.companionBlend = THREE.MathUtils.damp(b.companionBlend, 0, 2.2, safeDt);
+      }
+
+      if (b.companionBlend > 0.01 && travelerState && travelerState.active) {
+        const sideOffset = b.wingSide * (0.95 + b.wingSlot * 0.42);
+        const backOffset = -(0.65 + b.wingSlot * 0.46);
+        const bobY = 0.78 + Math.sin(elapsed * 3.4 + b.phase) * 0.16 + b.wingSlot * 0.1;
+
+        birdWingTarget
+          .copy(travelerState.position)
+          .addScaledVector(travelerRight, sideOffset)
+          .addScaledVector(travelerFwd, backOffset);
+        birdWingTarget.y += bobY;
+
+        birdPos.lerpVectors(birdOrbitPos, birdWingTarget, b.companionBlend);
+        birdCompanionLook.copy(birdPos).addScaledVector(travelerFwd, 2.2);
+        birdLookTarget.lerp(birdCompanionLook, b.companionBlend);
+      } else {
+        birdPos.copy(birdOrbitPos);
+      }
+
+      if (!b.initialized) {
+        b.currentPos.copy(birdPos);
+        b.initialized = true;
+      } else {
+        b.currentPos.lerp(birdPos, posFollowAlpha);
+      }
+
+      birdDummy.position.copy(b.currentPos);
       birdDummy.lookAt(birdLookTarget);
       const flap = 0.65 + Math.sin(elapsed * b.flapSpeed + b.phase) * 0.55;
       birdDummy.scale.set(b.scale, b.scale * flap, b.scale);
@@ -1401,6 +1700,21 @@ export function buildDioramaWorld(
     cloudPuffs.forEach((p) => {
       p.mesh.position.y = p.baseY + Math.sin(elapsed * p.speed + p.phase) * 0.25;
     });
+
+    // Drifting stylized cloud layer (InstancedMesh)
+    for (let i = 0; i < driftingCloudPuffs.length; i += 1) {
+      const c = driftingCloudPuffs[i];
+      cloudDummy.position.set(
+        c.baseX + Math.cos(elapsed * c.driftSpeed + c.phase) * c.driftRadius,
+        c.baseY + Math.sin(elapsed * c.driftSpeed * 1.4 + c.phase) * c.bobAmp,
+        c.baseZ + Math.sin(elapsed * c.driftSpeed * 0.8 + c.phase) * c.driftRadius,
+      );
+      cloudDummy.rotation.set(0, c.rotY + elapsed * 0.03, 0);
+      cloudDummy.scale.set(c.scaleX, c.scaleY, c.scaleZ);
+      cloudDummy.updateMatrix();
+      driftingCloudInstanced.setMatrixAt(i, cloudDummy.matrix);
+    }
+    driftingCloudInstanced.instanceMatrix.needsUpdate = true;
 
     // Waterfall shimmer & mist
     waterfallMat.emissiveIntensity = 0.2 + Math.sin(elapsed * 3.5) * 0.08;
@@ -1449,8 +1763,10 @@ export function buildDioramaWorld(
     islandGroups,
     milestonePins,
     structures,
+    steppingStones,
     currentBeaconPos,
     graduationAnchor,
+    setBirdsGraduationSwirl,
     update,
     dispose,
   };

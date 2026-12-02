@@ -389,3 +389,168 @@ export function createLightMotesMaterial(): THREE.ShaderMaterial {
     `,
   });
 }
+
+export interface RimLightUniforms {
+  uRimColor: { value: THREE.Color };
+  uSunDir: { value: THREE.Vector3 };
+}
+
+/**
+ * Injects a lightweight view-space Fresnel rim light into any MeshStandardMaterial
+ * via onBeforeCompile, sharing uRimColor & uSunDir uniforms with zero extra draw calls.
+ */
+export function applyFresnelRimLight(
+  material: THREE.MeshStandardMaterial,
+  rimUniforms: RimLightUniforms,
+  strength = 0.42,
+): void {
+  const strengthStr = strength.toFixed(3);
+  material.customProgramCacheKey = () => `fresnel-rim-v1-${strengthStr}`;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimColor = rimUniforms.uRimColor;
+    shader.uniforms.uSunDir = rimUniforms.uSunDir;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSunDir;
+        varying vec3 vRimSunViewDir;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vRimSunViewDir = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uRimColor;
+        varying vec3 vRimSunViewDir;`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `vec3 rimViewDir = normalize(vViewPosition);
+        float rimNdotV = clamp(dot(normal, rimViewDir), 0.0, 1.0);
+        float rimFresnel = pow(1.0 - rimNdotV, 3.0);
+        float rimSunBias = 0.35 + 0.65 * clamp(dot(normal, normalize(vRimSunViewDir)) * 0.5 + 0.5, 0.0, 1.0);
+        outgoingLight += uRimColor * (rimFresnel * rimSunBias * ${strengthStr});
+        #include <opaque_fragment>`,
+      );
+  };
+}
+
+/**
+ * Twinkling Starfield ShaderMaterial for the sky hemisphere during twilight-night.
+ */
+export function createStarsMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      attribute float aPhase;
+      attribute float aSize;
+      attribute float aTint;
+
+      varying float vTwinkle;
+      varying float vTint;
+
+      void main() {
+        vTint = aTint;
+        vTwinkle = 0.52 + 0.48 * sin(uTime * (1.35 + aTint * 0.9) + aPhase);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * (320.0 / max(-mvPosition.z, 1.0));
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      varying float vTwinkle;
+      varying float vTint;
+
+      void main() {
+        if (uOpacity <= 0.002) discard;
+        float dist = length(gl_PointCoord - vec2(0.5));
+        float core = smoothstep(0.48, 0.04, dist);
+        if (core <= 0.001) discard;
+
+        vec3 coolStar = vec3(0.84, 0.90, 1.0);
+        vec3 warmStar = vec3(1.0, 0.95, 0.85);
+        vec3 col = mix(coolStar, warmStar, vTint) * 1.25;
+        gl_FragColor = vec4(col, core * vTwinkle * uOpacity);
+      }
+    `,
+  });
+}
+
+/**
+ * Translucent undulating Aurora ribbon ShaderMaterial (AdditiveBlending, depthWrite: false)
+ * gracefully waving above Miền Biên Giới AI during twilight-night.
+ */
+export function createAuroraMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uColorA: { value: new THREE.Color('#6EE7B7') },
+      uColorB: { value: new THREE.Color('#818CF8') },
+      uColorC: { value: new THREE.Color('#C084FC') },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vUv;
+
+      void main() {
+        vUv = uv;
+        vec3 pos = position;
+        float wave1 = sin(uv.x * 6.28318 * 1.5 + uTime * 0.45) * 1.35;
+        float wave2 = cos(uv.x * 6.28318 * 2.5 - uTime * 0.32) * 0.75;
+        pos.z += (wave1 + wave2) * (0.4 + uv.y * 0.6);
+        pos.y += sin(uv.x * 6.28318 * 2.0 + uTime * 0.55) * 0.45 * uv.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      uniform vec3 uColorC;
+
+      varying vec2 vUv;
+
+      void main() {
+        if (uOpacity <= 0.002) discard;
+
+        // Soft edge fade horizontally and vertically
+        float hMask = smoothstep(0.0, 0.18, vUv.x) * (1.0 - smoothstep(0.82, 1.0, vUv.x));
+        float vMask = smoothstep(0.0, 0.25, vUv.y) * pow(1.0 - vUv.y, 1.45);
+
+        // Flowing curtain folds
+        float curtain1 = sin(vUv.x * 18.0 + uTime * 0.65 + sin(vUv.y * 4.0)) * 0.5 + 0.5;
+        float curtain2 = cos(vUv.x * 29.0 - uTime * 0.45 + vUv.y * 3.0) * 0.5 + 0.5;
+        float folds = 0.45 + 0.55 * (curtain1 * 0.65 + curtain2 * 0.35);
+
+        vec3 col = mix(uColorA, uColorB, smoothstep(0.15, 0.65, vUv.y));
+        col = mix(col, uColorC, smoothstep(0.55, 0.95, vUv.y) * 0.65 + curtain2 * 0.25);
+
+        float alpha = hMask * vMask * folds * 0.52 * uOpacity;
+        gl_FragColor = vec4(col * 1.15, alpha);
+      }
+    `,
+  });
+}

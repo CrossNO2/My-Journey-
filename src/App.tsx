@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Map as MapIcon, RotateCcw } from 'lucide-react';
 import { DioramaWorld3D } from './diorama3d/DioramaWorld3D';
+import { CompanionModal } from './components/CompanionModal';
 import { Header } from './components/Header';
 import { IslandExplorer } from './components/IslandExplorer';
 import { MilestoneDetailPanel } from './components/MilestoneDetailPanel';
@@ -10,8 +11,11 @@ import { TimelineView } from './components/TimelineView';
 import { WorldMap } from './components/WorldMap';
 import { INITIAL_MILESTONES } from './data/initialData';
 import { VI } from './i18n/vi';
+import type { CompanionState, MemoryCapsule } from './types/companion';
 import type { IslandId, Milestone, MilestoneStatus, ViewMode } from './types/journey';
 import { AmbientJournalSynth } from './utils/ambientAudio';
+import { loadCompanionState, saveCompanionState } from './utils/companionStorage';
+import { proceduralSfx } from './utils/proceduralSfx';
 import { isLegacyOrValidMilestone, migrateMilestones } from './utils/migration';
 import { resolveMilestoneIsland } from './utils/progress';
 
@@ -61,8 +65,11 @@ export default function App() {
   const [milestones, setMilestones] = useState<Milestone[]>(loadInitialMilestones);
   const [activeView, setActiveView] = useState<ViewMode>('map');
   const [mapRenderMode, setMapRenderMode] = useState<'3d' | '2d'>('3d');
+  const [zenMode, setZenMode] = useState(false);
   const [activeIslandId, setActiveIslandId] = useState<IslandId | null>(null);
   const [selectedMilestoneId, setSelectedMilestoneId] = useState<string | null>(null);
+  const [companionState, setCompanionState] = useState<CompanionState>(loadCompanionState);
+  const [companionModalOpen, setCompanionModalOpen] = useState(false);
   const [formState, setFormState] = useState<{
     open: boolean;
     editing: Milestone | null;
@@ -109,11 +116,24 @@ export default function App() {
   }, [musicVolume]);
 
   useEffect(() => {
+    saveCompanionState(companionState);
+  }, [companionState]);
+
+  useEffect(() => {
+    proceduralSfx.setAudioState({
+      enabled: musicEnabled,
+      muted: musicMuted,
+      volume: musicVolume,
+    });
+  }, [musicEnabled, musicMuted, musicVolume]);
+
+  useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
       synthRef.current?.dispose();
+      proceduralSfx.dispose();
     };
   }, []);
 
@@ -124,7 +144,9 @@ export default function App() {
 
   const handleViewChange = (nextView: ViewMode) => {
     setActiveView(nextView);
-    if (nextView === 'map') {
+    if (nextView !== 'map') {
+      setZenMode(false);
+    } else {
       setActiveIslandId(null);
     }
   };
@@ -145,6 +167,8 @@ export default function App() {
       setMusicMuted(false);
       synthRef.current.start();
       setMusicEnabled(true);
+      proceduralSfx.setAudioState({ enabled: true, muted: false, volume: musicVolume });
+      proceduralSfx.unlock();
     }
   };
 
@@ -207,6 +231,9 @@ export default function App() {
     setMilestones((prev) =>
       prev.map((m) => (m.id === milestoneId ? { ...m, status } : m)),
     );
+    if (status === 'Completed') {
+      proceduralSfx.playMilestoneComplete();
+    }
   };
 
   const handleExportJson = () => {
@@ -261,6 +288,25 @@ export default function App() {
     setMilestones(INITIAL_MILESTONES);
     setSelectedMilestoneId(null);
     showToast(VI.toast.resetSuccess);
+  };
+
+  const handleAddMemory = (memoryInput: Omit<MemoryCapsule, 'id'>) => {
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `mem-${crypto.randomUUID().slice(0, 8)}`
+        : `mem-${Date.now().toString(36)}`;
+    setCompanionState((prev) => ({
+      ...prev,
+      memories: [{ id, ...memoryInput }, ...prev.memories],
+    }));
+    showToast(VI.companion.detailBox.memorySavedToast);
+  };
+
+  const handleDeleteMemory = (memoryId: string) => {
+    setCompanionState((prev) => ({
+      ...prev,
+      memories: prev.memories.filter((mem) => mem.id !== memoryId),
+    }));
   };
 
   const modeToggleButton = (
@@ -324,27 +370,39 @@ export default function App() {
       />
     );
 
+  const isZenActive = zenMode && activeView === 'map' && mapRenderMode === '3d';
+
   return (
     <div className="min-h-screen overflow-x-hidden pb-12 text-[#233834]">
-      <Header
-        activeView={activeView}
-        onViewChange={handleViewChange}
-        onAddMilestone={() =>
-          setFormState({
-            open: true,
-            editing: null,
-            defaultIslandId: activeView === 'map' ? (activeIslandId ?? undefined) : undefined,
-          })
+      <div
+        className={
+          isZenActive
+            ? 'pointer-events-none opacity-0 transition-opacity duration-300 [&_*]:pointer-events-none'
+            : 'opacity-100 transition-opacity duration-300'
         }
-        onExportJson={handleExportJson}
-        onImportJson={handleImportJson}
-        musicEnabled={musicEnabled}
-        musicMuted={musicMuted}
-        musicVolume={musicVolume}
-        onToggleMusic={handleToggleMusic}
-        onToggleMute={handleToggleMute}
-        onVolumeChange={handleVolumeChange}
-      />
+      >
+        <Header
+          activeView={activeView}
+          onViewChange={handleViewChange}
+          onAddMilestone={() =>
+            setFormState({
+              open: true,
+              editing: null,
+              defaultIslandId: activeView === 'map' ? (activeIslandId ?? undefined) : undefined,
+            })
+          }
+          onExportJson={handleExportJson}
+          onImportJson={handleImportJson}
+          onOpenCompanion={() => setCompanionModalOpen(true)}
+          examMode={companionState.weeklyLoad.examMode}
+          musicEnabled={musicEnabled}
+          musicMuted={musicMuted}
+          musicVolume={musicVolume}
+          onToggleMusic={handleToggleMusic}
+          onToggleMute={handleToggleMute}
+          onVolumeChange={handleVolumeChange}
+        />
+      </div>
 
       {/* Toast Feedback Banner */}
       {toastMessage && (
@@ -368,7 +426,9 @@ export default function App() {
             <DioramaWorld3D
               milestones={milestones}
               activeIslandId={activeIslandId}
-              detailOpen={selectedMilestoneId !== null}
+              detailOpen={selectedMilestoneId !== null || companionModalOpen}
+              zenMode={isZenActive}
+              onZenModeChange={setZenMode}
               onSelectIsland={(islandId) => setActiveIslandId(islandId)}
               onSelectMilestone={(milestone) => setSelectedMilestoneId(milestone.id)}
               onAddMilestone={(islandId) =>
@@ -397,7 +457,11 @@ export default function App() {
       </main>
 
       {/* Subtle Journal Footer */}
-      <footer className="mx-auto mt-8 flex max-w-7xl flex-col items-center justify-between gap-3 border-t border-[#B8D4C3]/80 px-4 pt-5 text-xs text-[#516B64] sm:flex-row sm:px-6 lg:px-8">
+      <footer
+        className={`mx-auto mt-8 flex max-w-7xl flex-col items-center justify-between gap-3 border-t border-[#B8D4C3]/80 px-4 pt-5 text-xs text-[#516B64] transition-opacity duration-300 sm:flex-row sm:px-6 lg:px-8 ${
+          isZenActive ? 'pointer-events-none opacity-0 [&_*]:pointer-events-none' : 'opacity-100'
+        }`}
+      >
         <p>{VI.footer.caption}</p>
         <button
           type="button"
@@ -415,6 +479,14 @@ export default function App() {
           key={selectedMilestone.id}
           milestone={selectedMilestone}
           allMilestones={milestones}
+          memories={companionState.memories.filter(
+            (mem) => mem.milestoneId === selectedMilestone.id,
+          )}
+          evidence={companionState.evidence.filter((ev) =>
+            ev.milestoneIds.includes(selectedMilestone.id),
+          )}
+          onAddMemory={handleAddMemory}
+          onDeleteMemory={handleDeleteMemory}
           onClose={() => setSelectedMilestoneId(null)}
           onEdit={(milestone) => {
             setSelectedMilestoneId(null);
@@ -451,6 +523,17 @@ export default function App() {
           allMilestones={milestones}
           onClose={() => setFormState({ open: false, editing: null })}
           onSave={handleSaveMilestone}
+        />
+      )}
+
+      {/* Companion Modal (Giai đoạn 4) */}
+      {companionModalOpen && (
+        <CompanionModal
+          milestones={milestones}
+          companionState={companionState}
+          onChangeCompanionState={setCompanionState}
+          onClose={() => setCompanionModalOpen(false)}
+          onNotify={(msg, tone) => showToast(msg, tone)}
         />
       )}
     </div>

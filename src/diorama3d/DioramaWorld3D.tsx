@@ -1,5 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, Compass, Eye, EyeOff, Plus } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Compass,
+  Eye,
+  EyeOff,
+  Maximize2,
+  MoonStar,
+  Plus,
+  Sparkles,
+  Sunrise,
+  Sunset,
+} from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -14,8 +28,14 @@ import {
   compareMilestonesChronologically,
   resolveMilestoneIsland,
 } from '../utils/progress';
+import { proceduralSfx } from '../utils/proceduralSfx';
 import { DIORAMA_PALETTE } from './palette';
-import { buildDioramaWorld, type DioramaWorldHandle } from './sceneBuilder';
+import {
+  buildDioramaWorld,
+  type DioramaWorldHandle,
+  type TravelerBirdGuideState,
+} from './sceneBuilder';
+import { SkyAtmosphere, type SkyTimePreset } from './SkyAtmosphere';
 import {
   CameraDirector,
   computeOverviewCamera,
@@ -24,6 +44,7 @@ import {
 import { MobileControls } from './MobileControls';
 import { SkyTraveler } from './SkyTraveler';
 import { TravelerPhysics } from './TravelerPhysics';
+import { WorldEvolutionController } from './WorldEvolution';
 import { ISLAND_TOPOLOGY } from '../data/worldTopology';
 import {
   emitNearbyMilestone,
@@ -35,6 +56,8 @@ export interface DioramaWorld3DProps {
   milestones: Milestone[];
   activeIslandId: IslandId | null;
   detailOpen?: boolean;
+  zenMode?: boolean;
+  onZenModeChange?: (zen: boolean) => void;
   onSelectIsland: (islandId: IslandId | null) => void;
   onSelectMilestone: (milestone: Milestone) => void;
   onAddMilestone: (islandId: IslandId) => void;
@@ -43,6 +66,17 @@ export interface DioramaWorld3DProps {
 }
 
 const ISLAND_ORDER: IslandId[] = ['foundation', 'arena', 'cloud', 'ai-frontier'];
+
+const SKY_PRESET_OPTIONS: Array<{
+  id: SkyTimePreset;
+  label: string;
+  Icon: typeof Sunset;
+}> = [
+  { id: 'sunset', label: VI.worldMap.skyPresets.sunset, Icon: Sunset },
+  { id: 'dawn', label: VI.worldMap.skyPresets.dawn, Icon: Sunrise },
+  { id: 'twilight-night', label: VI.worldMap.skyPresets['twilight-night'], Icon: MoonStar },
+  { id: 'auto', label: VI.worldMap.skyPresets.auto, Icon: Clock },
+];
 
 function projectToScreen(
   worldPos: THREE.Vector3,
@@ -74,6 +108,8 @@ export function DioramaWorld3D({
   milestones,
   activeIslandId,
   detailOpen = false,
+  zenMode: controlledZenMode,
+  onZenModeChange,
   onSelectIsland,
   onSelectMilestone,
   onAddMilestone,
@@ -83,6 +119,18 @@ export function DioramaWorld3D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(() => !isWebGLAvailable());
   const [showLabels, setShowLabels] = useState(true);
+  const [skyPreset, setSkyPreset] = useState<SkyTimePreset>('sunset');
+  const [dawnPreview, setDawnPreview] = useState(false);
+  const [internalZenMode, setInternalZenMode] = useState(false);
+  const zenMode = controlledZenMode ?? internalZenMode;
+  const setZenMode = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(zenMode) : next;
+    if (onZenModeChange) {
+      onZenModeChange(resolved);
+    } else {
+      setInternalZenMode(resolved);
+    }
+  };
   const [isHoveringInteractive, setIsHoveringInteractive] = useState(false);
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
@@ -124,6 +172,47 @@ export function DioramaWorld3D({
   }, [showLabels]);
 
   useEffect(() => {
+    zenModeRef.current = zenMode;
+  }, [zenMode]);
+
+  // Keyboard shortcut: 'H' toggles Zen Mode, 'Esc' exits Zen Mode
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'h' || e.key === 'H') {
+        if (detailOpenRef.current) return;
+        e.preventDefault();
+        const nextZen = !zenModeRef.current;
+        if (onZenModeChange) {
+          onZenModeChange(nextZen);
+        } else {
+          setInternalZenMode(nextZen);
+        }
+      } else if (e.key === 'Escape' && zenModeRef.current) {
+        e.preventDefault();
+        if (onZenModeChange) {
+          onZenModeChange(false);
+        } else {
+          setInternalZenMode(false);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onZenModeChange]);
+
+  useEffect(() => {
     milestonesRef.current = milestones;
   }, [milestones]);
 
@@ -132,11 +221,17 @@ export function DioramaWorld3D({
   }, [onSelectIsland, onSelectMilestone]);
 
   const worldHandleRef = useRef<DioramaWorldHandle | null>(null);
+  const worldEvolutionRef = useRef<WorldEvolutionController | null>(null);
+  const skyAtmosphereRef = useRef<SkyAtmosphere | null>(null);
+  const skyPresetRef = useRef<SkyTimePreset>(skyPreset);
+  const dawnPreviewRef = useRef<boolean>(dawnPreview);
+  const zenModeRef = useRef<boolean>(zenMode);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const skyTravelerRef = useRef<SkyTraveler | null>(null);
   const physicsRef = useRef<TravelerPhysics | null>(null);
   const cameraDirectorRef = useRef<CameraDirector | null>(null);
+  const triggerSkyCallRef = useRef<() => void>(() => {});
   const baseFovRef = useRef<number>(42);
 
   // Compute island summaries for pills & HUD
@@ -345,17 +440,50 @@ export function DioramaWorld3D({
     rimLight.position.set(-28, 22, -26);
     scene.add(rimLight);
 
-    // Build 3D Diorama World
+    // Build 3D Diorama World with SkyAtmosphere
+    const skyAtmosphere = new SkyAtmosphere(skyPresetRef.current);
+    skyAtmosphereRef.current = skyAtmosphere;
+
     const worldHandle = buildDioramaWorld(scene, milestonesRef.current, {
       isMobile: isMobileInit,
       birdCount: isMobileInit ? 30 : 75,
+      skyAtmosphere,
     });
     worldHandleRef.current = worldHandle;
 
+    const worldEvolution = new WorldEvolutionController(scene, { skyAtmosphere });
+    worldEvolution.setMilestones(
+      milestonesRef.current,
+      worldHandle.structures,
+      worldHandle,
+    );
+    worldEvolution.setDawnPreview(dawnPreviewRef.current);
+    worldEvolutionRef.current = worldEvolution;
+
     // Sky-style Traveler, Physics & CameraDirector Initial Placement
-    const skyTraveler = new SkyTraveler(scene);
+    const skyTraveler = new SkyTraveler(scene, skyAtmosphere.rimUniforms);
     skyTraveler.setCapeStarCount(capeStarCountRef.current);
     skyTravelerRef.current = skyTraveler;
+
+    // Sky Call wave sweep state (zero per-frame allocations)
+    let callWaveActive = false;
+    let callWaveAge = 0;
+    const CALL_WAVE_DURATION = 1.1;
+    const CALL_WAVE_MAX_RADIUS = 17.5;
+    const callWaveOrigin = new THREE.Vector3();
+    const repliedStructures = new Set<string>();
+
+    const triggerSkyCall = () => {
+      if (activeIslandRef.current === null) return;
+      proceduralSfx.unlock();
+      proceduralSfx.playSkyCall();
+      skyTraveler.triggerCall();
+      callWaveActive = true;
+      callWaveAge = 0;
+      callWaveOrigin.copy(physics.position);
+      repliedStructures.clear();
+    };
+    triggerSkyCallRef.current = triggerSkyCall;
 
     const physics = new TravelerPhysics({
       onInteract: (milestoneId) => {
@@ -365,6 +493,7 @@ export function DioramaWorld3D({
           callbacksRef.current.onSelectMilestone(found);
         }
       },
+      onCall: triggerSkyCall,
     });
     physicsRef.current = physics;
 
@@ -435,13 +564,18 @@ export function DioramaWorld3D({
       if (currentIsland === null) {
         return ISLAND_ORDER.map((id) => handle.islandGroups[id].hitMesh);
       }
-      return handle.milestonePins
+      const meshes = handle.milestonePins
         .filter((p) => p.islandId === currentIsland)
         .map((p) => p.hitMesh);
+      if (skyTraveler.rootGroup.visible) {
+        meshes.push(skyTraveler.hitMesh);
+      }
+      return meshes;
     };
 
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos = { x: e.clientX, y: e.clientY };
+      proceduralSfx.unlock();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -465,7 +599,13 @@ export function DioramaWorld3D({
       const userData = hits[0].object.userData as {
         islandId?: IslandId;
         milestoneId?: string;
+        isTraveler?: boolean;
       };
+
+      if (userData.isTraveler && activeIslandRef.current !== null) {
+        triggerSkyCall();
+        return;
+      }
 
       if (activeIslandRef.current === null && userData.islandId) {
         callbacksRef.current.onSelectIsland(userData.islandId);
@@ -530,6 +670,12 @@ export function DioramaWorld3D({
     let prevTime = performance.now();
     const startTime = prevTime;
     const projVec = new THREE.Vector3();
+    const travelerBirdState: TravelerBirdGuideState = {
+      active: false,
+      position: physics.position,
+      yaw: 0,
+      isGliding: false,
+    };
 
     const animate = (now: number) => {
       rafId = window.requestAnimationFrame(animate);
@@ -565,7 +711,44 @@ export function DioramaWorld3D({
       });
 
       if (handle) {
-        handle.update(elapsed);
+        // Sweep expanding Sky Call wave across structures on the active island
+        if (callWaveActive && isIslandMode) {
+          callWaveAge += delta;
+          const p = Math.min(1, callWaveAge / CALL_WAVE_DURATION);
+          const waveRadius = 0.35 + (1 - Math.pow(1 - p, 2.2)) * CALL_WAVE_MAX_RADIUS;
+          handle.structures.forEach((struct, milestoneId) => {
+            if (repliedStructures.has(milestoneId)) return;
+            if (Math.abs(struct.worldPos.y - callWaveOrigin.y) > 14) return;
+            const dist = Math.hypot(
+              struct.worldPos.x - callWaveOrigin.x,
+              struct.worldPos.z - callWaveOrigin.z,
+            );
+            if (dist <= waveRadius) {
+              repliedStructures.add(milestoneId);
+              const strength =
+                struct.status === 'In Progress'
+                  ? 1.15
+                  : struct.status === 'Upcoming'
+                    ? 0.95
+                    : 0.45;
+              struct.triggerCallReply(strength);
+            }
+          });
+          if (callWaveAge >= CALL_WAVE_DURATION) {
+            callWaveActive = false;
+          }
+        }
+
+        skyAtmosphere.update(delta, elapsed, scene, {
+          hemiLight,
+          dirLight,
+          rimLight,
+        });
+        worldEvolution.update(delta, elapsed);
+        travelerBirdState.active = isIslandMode;
+        travelerBirdState.yaw = physics.yaw;
+        travelerBirdState.isGliding = physics.isGliding;
+        handle.update(elapsed, delta, travelerBirdState);
 
         // 60fps Imperative Screen-Space Projection
 
@@ -742,8 +925,11 @@ export function DioramaWorld3D({
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      worldEvolutionRef.current?.dispose();
+      worldEvolutionRef.current = null;
       worldHandleRef.current?.dispose();
       worldHandleRef.current = null;
+      skyAtmosphereRef.current = null;
       sceneRef.current = null;
       cameraRef.current = null;
       composer?.dispose();
@@ -752,16 +938,35 @@ export function DioramaWorld3D({
     };
   }, [webglUnavailable]);
 
+  // Sync sky time preset changes without rebuilding the WebGL scene
+  useEffect(() => {
+    skyPresetRef.current = skyPreset;
+    skyAtmosphereRef.current?.setPreset(skyPreset);
+  }, [skyPreset]);
+
+  // Sync Bình Minh 2029 preview toggle without rebuilding the WebGL scene
+  useEffect(() => {
+    dawnPreviewRef.current = dawnPreview;
+    worldEvolutionRef.current?.setDawnPreview(dawnPreview);
+  }, [dawnPreview]);
+
   // Rebuild 3D milestone pins & beacon when milestones change without destroying the WebGL context
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene || !worldHandleRef.current) return;
     const isMobileCurrent = window.innerWidth < 640;
     worldHandleRef.current.dispose();
-    worldHandleRef.current = buildDioramaWorld(scene, milestones, {
+    const nextHandle = buildDioramaWorld(scene, milestones, {
       isMobile: isMobileCurrent,
       birdCount: isMobileCurrent ? 30 : 75,
+      skyAtmosphere: skyAtmosphereRef.current ?? undefined,
     });
+    worldHandleRef.current = nextHandle;
+    worldEvolutionRef.current?.setMilestones(
+      milestones,
+      nextHandle.structures,
+      nextHandle,
+    );
   }, [milestones]);
 
   if (webglUnavailable) {
@@ -770,6 +975,72 @@ export function DioramaWorld3D({
 
   const activeIslandInfo = activeIslandId ? WORLD_ISLANDS[activeIslandId] : null;
   const activeSummary = activeIslandId ? islandSummaries[activeIslandId] : null;
+  const zenOverlayClass = zenMode
+    ? 'opacity-0 pointer-events-none [&_*]:pointer-events-none transition-opacity duration-300'
+    : 'opacity-100 transition-opacity duration-300';
+
+  const skyPresetSwitcher = (
+    <div
+      role="group"
+      aria-label={VI.worldMap.skyPresetAria}
+      className="inline-flex items-center rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 p-0.5 shadow-sm backdrop-blur-md"
+    >
+      {SKY_PRESET_OPTIONS.map(({ id, label, Icon }) => {
+        const active = skyPreset === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSkyPreset(id)}
+            aria-pressed={active}
+            title={label}
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
+              active
+                ? 'bg-[#426B62] text-white shadow-xs'
+                : 'text-[#516B64] hover:text-[#233834]'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden md:inline">{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const isGraduated = graduationMilestone?.status === 'Completed';
+  const dawnPreviewButton = !isGraduated ? (
+    <button
+      type="button"
+      onClick={() => {
+        proceduralSfx.unlock();
+        setDawnPreview((prev) => !prev);
+      }}
+      aria-pressed={dawnPreview}
+      title={dawnPreview ? VI.dioramaControls.exitPreviewDawn : VI.dioramaControls.previewDawn}
+      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-sm backdrop-blur-md transition-colors ${
+        dawnPreview
+          ? 'border-[#FFE89E] bg-[#FFF4D2] text-[#5C4418] hover:bg-[#FFEEC0]'
+          : 'border-[#B8D4C3] bg-[#F6FAF5]/95 text-[#233834] hover:bg-white'
+      }`}
+    >
+      <Sparkles className={`h-3.5 w-3.5 shrink-0 ${dawnPreview ? 'text-[#B57C1E]' : 'text-[#426B62]'}`} />
+      <span>{dawnPreview ? VI.dioramaControls.exitPreviewDawn : VI.dioramaControls.previewDawn}</span>
+    </button>
+  ) : null;
+
+  const zenModeButton = (
+    <button
+      type="button"
+      onClick={() => setZenMode((prev) => !prev)}
+      title={zenMode ? VI.worldMap.exitZenMode : VI.worldMap.zenMode}
+      aria-label={zenMode ? VI.worldMap.exitZenMode : VI.worldMap.zenMode}
+      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 px-2.5 py-1.5 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+    >
+      <Maximize2 className="h-3.5 w-3.5 text-[#426B62]" />
+      <span className="hidden lg:inline">{VI.worldMap.zenMode}</span>
+    </button>
+  );
 
   return (
     <section
@@ -786,17 +1057,24 @@ export function DioramaWorld3D({
         {/* World Mode Top Bar */}
         {activeIslandId === null && (
           <>
-            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-end gap-2 sm:inset-x-4 sm:top-4 sm:justify-between">
-              <div className="pointer-events-auto hidden items-center gap-2 rounded-full border border-[#B8D4C3]/90 bg-[#F6FAF5]/90 px-3.5 py-1.5 text-xs font-medium text-[#426B62] shadow-sm backdrop-blur-md sm:inline-flex">
+            <div
+              className={`pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-end gap-2 sm:inset-x-4 sm:top-4 sm:justify-between ${zenOverlayClass}`}
+            >
+              <div className="pointer-events-auto hidden items-center gap-2 rounded-full border border-[#B8D4C3]/90 bg-[#F6FAF5]/90 px-3.5 py-1.5 text-xs font-medium text-[#426B62] shadow-sm backdrop-blur-md xl:inline-flex">
                 <Compass className="h-3.5 w-3.5 shrink-0 text-[#729F91]" />
                 <span>{VI.worldMap.dioramaHint}</span>
               </div>
-              {modeToggle && <div className="pointer-events-auto shrink-0">{modeToggle}</div>}
+              <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
+                {dawnPreviewButton}
+                {skyPresetSwitcher}
+                {zenModeButton}
+                {modeToggle && <div className="shrink-0">{modeToggle}</div>}
+              </div>
             </div>
             {/* Mobile Quick Island Bar */}
             <nav
               aria-label={VI.worldMap.quickIslandBarAria}
-              className="pointer-events-auto absolute inset-x-3 bottom-2.5 z-20 flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-[#F6DDD0]/35 bg-[#221B2C]/85 p-1.5 shadow-lg backdrop-blur-md sm:hidden"
+              className={`pointer-events-auto absolute inset-x-3 bottom-2.5 z-20 flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-[#F6DDD0]/35 bg-[#221B2C]/85 p-1.5 shadow-lg backdrop-blur-md sm:hidden ${zenOverlayClass}`}
             >
               {ISLAND_ORDER.map((id) => {
                 const info = WORLD_ISLANDS[id];
@@ -829,7 +1107,9 @@ export function DioramaWorld3D({
 
         {/* Island Mode Top HUD */}
         {activeIslandId !== null && activeIslandInfo && activeSummary && (
-          <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 sm:inset-x-4 sm:top-4">
+          <div
+            className={`pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 sm:inset-x-4 sm:top-4 ${zenOverlayClass}`}
+          >
             <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-[#B8D4C3] bg-[#F6FAF5]/92 px-3 py-2 shadow-md backdrop-blur-md">
               <button
                 type="button"
@@ -881,6 +1161,9 @@ export function DioramaWorld3D({
                 <span>{VI.islandExplorer.addMilestone}</span>
               </button>
 
+              {dawnPreviewButton}
+              {skyPresetSwitcher}
+              {zenModeButton}
               {modeToggle}
             </div>
           </div>
@@ -888,20 +1171,23 @@ export function DioramaWorld3D({
 
         {/* Island Mode Traveler Controls (Mobile Joystick/Jump + Desktop Keyboard Hint & [E] Prompt) */}
         {activeIslandId !== null && (
-          <MobileControls
-            nearbyMilestone={nearbyMilestone}
-            onInteract={(milestone) => {
-              setSelectedMobileMilestoneId(milestone.id);
-              onSelectMilestone(milestone);
-            }}
-          />
+          <div className={zenOverlayClass}>
+            <MobileControls
+              nearbyMilestone={nearbyMilestone}
+              onInteract={(milestone) => {
+                setSelectedMobileMilestoneId(milestone.id);
+                onSelectMilestone(milestone);
+              }}
+              onCall={() => triggerSkyCallRef.current()}
+            />
+          </div>
         )}
 
         {/* Mobile Island Milestone Stepper Bar */}
         {activeIslandId !== null && focusedMilestone && activeIslandMilestones.length > 0 && (
           <nav
             aria-label={VI.islandExplorer.stepperAria}
-            className="pointer-events-auto absolute inset-x-3 bottom-2.5 z-20 flex items-center justify-between gap-1.5 rounded-2xl border border-[#F6DDD0]/35 bg-[#221B2C]/90 p-1.5 text-[#FFF8F0] shadow-lg backdrop-blur-md sm:hidden"
+            className={`pointer-events-auto absolute inset-x-3 bottom-2.5 z-20 flex items-center justify-between gap-1.5 rounded-2xl border border-[#F6DDD0]/35 bg-[#221B2C]/90 p-1.5 text-[#FFF8F0] shadow-lg backdrop-blur-md sm:hidden ${zenOverlayClass}`}
           >
             <button
               type="button"
@@ -951,7 +1237,9 @@ export function DioramaWorld3D({
         )}
 
         {/* Screen-Space Projected HTML Overlay Layer */}
-        <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+        <div
+          className={`pointer-events-none absolute inset-0 z-10 overflow-hidden ${zenOverlayClass}`}
+        >
           {/* 4 Island Pills (World Mode) */}
           {ISLAND_ORDER.map((id) => {
             const info = WORLD_ISLANDS[id];
