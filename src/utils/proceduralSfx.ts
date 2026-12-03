@@ -229,6 +229,30 @@ export class ProceduralSfxEngine {
   }
 
   /**
+   * Soft pentatonic chime played at each Journey Time-Lapse stop.
+   */
+  public playTimeLapseNote(stopIndex: number): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const freq = PENTATONIC_FREQS[Math.abs(stopIndex) % PENTATONIC_FREQS.length];
+    this.playBellVoice(freq, now, 1.45, 0.105);
+  }
+
+  /**
+   * Luminous ascending shimmer when entering a teleport portal.
+   */
+  public playPortalTeleport(): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [PENTATONIC_FREQS[2], PENTATONIC_FREQS[3], PENTATONIC_FREQS[5], PENTATONIC_FREQS[7]];
+    notes.forEach((freq, idx) => {
+      this.playBellVoice(freq, now + idx * 0.06, 0.9, 0.095);
+    });
+  }
+
+  /**
    * Warm pentatonic graduation chord ("Bình Minh 15/09/2029").
    */
   public playGraduationDawn(): void {

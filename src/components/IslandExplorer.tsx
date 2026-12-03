@@ -5,12 +5,18 @@ import type { MilestoneSpatialAnchor } from '../data/structureRegistry';
 import { computeIslandTrailLayout } from '../data/worldGeometry';
 import type { IslandTrailLayout } from '../data/worldGeometry';
 import { getStatusLabel, VI } from '../i18n/vi';
+import { useResolvedSkyPreset } from '../store/skyPresetStore';
 import { emitNearbyMilestone, setTravelerPositionFrom2D } from '../store/travelerBridge';
 import type { IslandId, Milestone } from '../types/journey';
 import { calculateIslandProgress } from '../utils/progress';
 import { ISLAND_META } from '../utils/theme';
 import { DioramaTiltShiftFrame } from './DioramaTiltShiftFrame';
 import { IslandLandmarks } from './IslandLandmarks';
+import {
+  LivingMapBackdropAtmosphere,
+  LivingMapDefs,
+  LivingMapTintAndFireflies,
+} from './map2d/LivingMapAtmosphere';
 import { TravelerAvatar2D } from './map2d/TravelerAvatar2D';
 import { MilestoneNode } from './MilestoneNode';
 
@@ -32,6 +38,8 @@ export function IslandExplorer({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedMilestoneId, setSelectedMilestoneId] = useState<string | null>(null);
   const [showLabels, setShowLabels] = useState(true);
+  const resolvedPreset = useResolvedSkyPreset();
+  const isNight = resolvedPreset === 'twilight-night';
   const meta = ISLAND_META[islandId];
   const progress = useMemo(
     () => calculateIslandProgress(milestones, islandId),
@@ -95,7 +103,9 @@ export function IslandExplorer({
     layout: IslandTrailLayout,
     isMobile: boolean,
     filterId: string,
-  ) => (
+  ) => {
+    const livingPrefix = `${isMobile ? 'island-mobile' : 'island-desktop'}-${islandId}`;
+    return (
     <>
       <defs>
         <filter id={filterId} x="-20%" y="-20%" width="140%" height="140%">
@@ -107,6 +117,7 @@ export function IslandExplorer({
             floodOpacity="0.14"
           />
         </filter>
+        <LivingMapDefs prefix={livingPrefix} />
       </defs>
 
       <IslandLandmarks
@@ -114,6 +125,18 @@ export function IslandExplorer({
         viewBox={layout.viewBox}
         landmarkAnchors={layout.landmarkAnchors}
         arenaSeasons={layout.arenaSeasons}
+        isMobile={isMobile}
+        isNight={isNight}
+      />
+
+      {/* Living 2D Sky Clouds, Water Shimmer & Twilight Stars */}
+      <LivingMapBackdropAtmosphere
+        prefix={livingPrefix}
+        width={layout.viewBox.width}
+        height={layout.viewBox.height}
+        resolvedPreset={resolvedPreset}
+        mode="island"
+        islandId={islandId}
         isMobile={isMobile}
       />
 
@@ -165,6 +188,16 @@ export function IslandExplorer({
           </g>
         );
       })}
+
+      {/* Subtle Preset Tint Overlay & Night Fireflies (underneath pills so labels stay crisp) */}
+      <LivingMapTintAndFireflies
+        prefix={livingPrefix}
+        width={layout.viewBox.width}
+        height={layout.viewBox.height}
+        resolvedPreset={resolvedPreset}
+        isArena={isArena}
+        isMobile={isMobile}
+      />
 
       {/* Region / trail labels */}
       {layout.regionLabels.map((region) => {
@@ -228,6 +261,7 @@ export function IslandExplorer({
             layout={nodeLayout}
             archetype={anchorsByMilestoneId.get(nodeLayout.milestone.id)?.archetype}
             isArena={isArena}
+            isNight={isNight}
             isHovered={hoveredId === nodeLayout.milestone.id}
             showLabel={showLabels}
             isMobile={isMobile}
@@ -258,7 +292,8 @@ export function IslandExplorer({
         );
       })()}
     </>
-  );
+    );
+  };
 
   return (
     <section

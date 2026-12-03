@@ -437,6 +437,10 @@ export function MilestoneFormModal({
       phase,
       priority,
       status,
+      completedAt:
+        status === 'Completed'
+          ? initialMilestone?.completedAt ?? new Date().toISOString()
+          : undefined,
       isMajor: isMajor || undefined,
       parentId: !isMajor && parentId ? parentId : undefined,
       islandId,

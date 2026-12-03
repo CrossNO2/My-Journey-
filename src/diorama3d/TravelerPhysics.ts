@@ -66,6 +66,7 @@ export class TravelerPhysics {
   private autoNavTarget: THREE.Vector3 | null = null;
   private lastNearestId: string | null = null;
   private lastNearbyPortal: TeleportPortal | null = null;
+  private inputPaused = false;
 
   // Scratch vectors
   private readonly camForward = new THREE.Vector3();
@@ -84,7 +85,7 @@ export class TravelerPhysics {
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
-    if (isTypingInForm(e.target)) return;
+    if (this.inputPaused || isTypingInForm(e.target)) return;
     const code = e.code;
     if (
       code === 'Space' ||
@@ -116,12 +117,50 @@ export class TravelerPhysics {
     this.keysDown.clear();
   };
 
+  public setInputPaused(paused: boolean): void {
+    this.inputPaused = paused;
+    if (paused) {
+      this.keysDown.clear();
+      this.autoNavTarget = null;
+      this.prevJumpHeld = false;
+      travelerLiveState.activeInput.moveX = 0;
+      travelerLiveState.activeInput.moveZ = 0;
+      travelerLiveState.activeInput.jumpHeld = false;
+    }
+  }
+
+  public isInputPaused(): boolean {
+    return this.inputPaused;
+  }
+
   public setAutoNavTarget(frontPos: THREE.Vector3): void {
+    if (this.inputPaused) return;
     this.autoNavTarget = frontPos.clone();
   }
 
   public clearAutoNavTarget(): void {
     this.autoNavTarget = null;
+  }
+
+  public spawnAtWorld(
+    islandId: IslandId,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+  ): void {
+    this.currentIslandId = islandId;
+    const resolved = resolveGroundHeight(islandId, x, z, y + 0.35);
+    this.currentTier = resolved.tier >= 0 ? resolved.tier : 0;
+    this.velocity.set(0, 0, 0);
+    this.autoNavTarget = null;
+    this.position.set(x, resolved.groundY, z);
+    this.onGround = true;
+    this.wasOnGround = true;
+    this.isGliding = false;
+    this.glideFuel = MAX_GLIDE_UPDRAFT_FUEL;
+    this.yaw = yaw;
+    this.writeLiveState();
   }
 
   public spawnAtUV(
@@ -197,13 +236,15 @@ export class TravelerPhysics {
     const topo = ISLAND_TOPOLOGY[this.currentIslandId];
 
     // 1. Gather manual input (Keyboard + Virtual Joystick)
-    let inputX = travelerLiveState.activeInput.moveX;
-    let inputZ = travelerLiveState.activeInput.moveZ;
+    let inputX = this.inputPaused ? 0 : travelerLiveState.activeInput.moveX;
+    let inputZ = this.inputPaused ? 0 : travelerLiveState.activeInput.moveZ;
 
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) inputX -= 1;
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) inputX += 1;
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) inputZ -= 1;
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) inputZ += 1;
+    if (!this.inputPaused) {
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) inputX -= 1;
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) inputX += 1;
+      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) inputZ -= 1;
+      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) inputZ += 1;
+    }
 
     const inputLen = Math.hypot(inputX, inputZ);
     if (inputLen > 1) {
@@ -211,8 +252,9 @@ export class TravelerPhysics {
       inputZ /= inputLen;
     }
 
-    const jumpHeld =
-      this.keysDown.has('Space') || travelerLiveState.activeInput.jumpHeld;
+    const jumpHeld = this.inputPaused
+      ? false
+      : this.keysDown.has('Space') || travelerLiveState.activeInput.jumpHeld;
     const jumpJustPressed = jumpHeld && !this.prevJumpHeld;
     this.prevJumpHeld = jumpHeld;
 

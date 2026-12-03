@@ -10,8 +10,14 @@ import {
   segmentsToSvgPath,
 } from '../data/worldGeometry';
 import { VI } from '../i18n/vi';
+import { useResolvedSkyPreset } from '../store/skyPresetStore';
 import type { IslandId, Milestone } from '../types/journey';
 import { DioramaTiltShiftFrame } from './DioramaTiltShiftFrame';
+import {
+  LivingMapBackdropAtmosphere,
+  LivingMapDefs,
+  LivingMapTintAndFireflies,
+} from './map2d/LivingMapAtmosphere';
 import {
   AiResearchTowerSvg,
   CloudObservatoryClusterSvg,
@@ -110,6 +116,8 @@ function IslandProgressPill({
 export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: WorldMapProps) {
   const [hoveredIsland, setHoveredIsland] = useState<IslandId | null>(null);
   const [graduationHovered, setGraduationHovered] = useState(false);
+  const resolvedPreset = useResolvedSkyPreset();
+  const isNight = resolvedPreset === 'twilight-night';
 
   const travelerState = useMemo(
     () => computeWorldTravelerState(milestones),
@@ -226,10 +234,20 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
                 floodOpacity="0.16"
               />
             </filter>
+            <LivingMapDefs prefix="world-desktop" />
           </defs>
 
           {/* Sky & Mist Sea Atmosphere */}
           <rect width={WORLD_VIEWBOX.width} height={WORLD_VIEWBOX.height} fill="url(#worldSkySeaDesktop)" />
+
+          {/* Living 2D Sky: Clouds, Water Shimmer & Twilight Stars */}
+          <LivingMapBackdropAtmosphere
+            prefix="world-desktop"
+            width={WORLD_VIEWBOX.width}
+            height={WORLD_VIEWBOX.height}
+            resolvedPreset={resolvedPreset}
+            mode="world"
+          />
 
           {/* Distant Horizon & Cloud Layer */}
           <g>
@@ -548,10 +566,10 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
               />
             </g>
             {/* Campus archway, library, coding pavilion, study labs & trees */}
-            <PtitArchwaySvg x={148} y={488} scale={0.94} />
-            <UniversityLibrarySvg x={265} y={444} scale={0.86} />
-            <CodingPavilionSvg x={198} y={518} scale={0.68} />
-            <StudyCabinSvg x={338} y={510} scale={0.84} />
+            <PtitArchwaySvg x={148} y={488} scale={0.94} isNight={isNight} />
+            <UniversityLibrarySvg x={265} y={444} scale={0.86} isNight={isNight} />
+            <CodingPavilionSvg x={198} y={518} scale={0.68} isNight={isNight} />
+            <StudyCabinSvg x={338} y={510} scale={0.84} isNight={isNight} />
             <LeafyTreeSvg x={106} y={528} scale={0.78} />
             <PineTreeSvg x={198} y={425} scale={0.74} />
             <PineTreeSvg x={365} y={466} scale={0.78} />
@@ -628,7 +646,7 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
             <PrimordialTreeSvg x={1055} y={456} scale={0.74} />
             <PrimordialTreeSvg x={868} y={556} scale={0.68} flip />
             <PrimordialTreeSvg x={1062} y={562} scale={0.72} />
-            <PrepCampSvg x={844} y={512} scale={0.74} />
+            <PrepCampSvg x={844} y={512} scale={0.74} isNight={isNight} />
             <StoneArenaSvg x={1012} y={512} scale={1.12} />
 
             {/* Mossy 3D stone ruins */}
@@ -834,7 +852,7 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
             />
 
             <GpuComputePadSvg x={944} y={244} scale={0.72} />
-            <AiResearchTowerSvg x={998} y={210} scale={1.06} />
+            <AiResearchTowerSvg x={998} y={210} scale={1.06} isNight={isNight} />
 
             <IslandProgressPill
               x={WORLD_ISLANDS['ai-frontier'].pillPos.x}
@@ -924,6 +942,14 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
             </g>
           </g>
           </g>
+
+          {/* Subtle Preset Tint Overlay & Night Fireflies */}
+          <LivingMapTintAndFireflies
+            prefix="world-desktop"
+            width={WORLD_VIEWBOX.width}
+            height={WORLD_VIEWBOX.height}
+            resolvedPreset={resolvedPreset}
+          />
         </svg>
         <DioramaTiltShiftFrame />
       </div>

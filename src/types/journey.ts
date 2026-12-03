@@ -72,6 +72,7 @@ export interface Milestone {
   phase: CareerPhase;
   priority: MilestonePriority;
   status: MilestoneStatus;
+  completedAt?: string;
   isMajor?: boolean;
   parentId?: string;
   islandId?: IslandId;

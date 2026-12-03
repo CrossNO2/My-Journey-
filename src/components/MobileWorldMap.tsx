@@ -10,7 +10,13 @@ import {
   segmentsToSvgPath,
 } from '../data/worldGeometry';
 import { VI } from '../i18n/vi';
+import { useResolvedSkyPreset } from '../store/skyPresetStore';
 import type { IslandId, Milestone } from '../types/journey';
+import {
+  LivingMapBackdropAtmosphere,
+  LivingMapDefs,
+  LivingMapTintAndFireflies,
+} from './map2d/LivingMapAtmosphere';
 import {
   AiResearchTowerSvg,
   CloudObservatoryClusterSvg,
@@ -99,6 +105,8 @@ export function MobileWorldMap({
   onSelectIsland,
   onSelectMilestone,
 }: MobileWorldMapProps) {
+  const resolvedPreset = useResolvedSkyPreset();
+  const isNight = resolvedPreset === 'twilight-night';
   const travelerState = useMemo(
     () => computeWorldTravelerState(milestones),
     [milestones],
@@ -192,10 +200,20 @@ export function MobileWorldMap({
                 floodOpacity="0.16"
               />
             </filter>
+            <LivingMapDefs prefix="world-mobile" />
           </defs>
 
           <rect width={MOBILE_WORLD_VIEWBOX.width} height={MOBILE_WORLD_VIEWBOX.height} fill="url(#worldSkySeaMobile)" />
           <rect width={MOBILE_WORLD_VIEWBOX.width} height={MOBILE_WORLD_VIEWBOX.height} fill="url(#horizonSunMobile)" />
+
+          <LivingMapBackdropAtmosphere
+            prefix="world-mobile"
+            width={MOBILE_WORLD_VIEWBOX.width}
+            height={MOBILE_WORLD_VIEWBOX.height}
+            resolvedPreset={resolvedPreset}
+            mode="world"
+            isMobile
+          />
 
           {/* Mist sea ripples */}
           <g fill="none" stroke="#CFE2D8" strokeWidth="1.1" opacity="0.72">
@@ -306,10 +324,10 @@ export function MobileWorldMap({
               filter="url(#worldShadowMobile)"
             />
             <ellipse cx="192" cy="108" rx="66" ry="26" fill="#B9DBBE" opacity="0.68" />
-            <PtitArchwaySvg x={114} y={120} scale={0.72} />
-            <UniversityLibrarySvg x={198} y={100} scale={0.72} />
-            <CodingPavilionSvg x={148} y={146} scale={0.56} />
-            <StudyCabinSvg x={246} y={140} scale={0.68} />
+            <PtitArchwaySvg x={114} y={120} scale={0.72} isNight={isNight} />
+            <UniversityLibrarySvg x={198} y={100} scale={0.72} isNight={isNight} />
+            <CodingPavilionSvg x={148} y={146} scale={0.56} isNight={isNight} />
+            <StudyCabinSvg x={246} y={140} scale={0.68} isNight={isNight} />
             <LeafyTreeSvg x={84} y={142} scale={0.64} />
             <PineTreeSvg x={152} y={76} scale={0.62} />
 
@@ -360,7 +378,7 @@ export function MobileWorldMap({
             <PrimordialTreeSvg x={162} y={282} scale={0.56} />
             <PrimordialTreeSvg x={286} y={286} scale={0.58} flip />
             <PrimordialTreeSvg x={288} y={362} scale={0.54} />
-            <PrepCampSvg x={144} y={326} scale={0.58} />
+            <PrepCampSvg x={144} y={326} scale={0.58} isNight={isNight} />
             <StoneArenaSvg x={254} y={326} scale={0.86} />
 
             <MobileIslandPill
@@ -458,7 +476,7 @@ export function MobileWorldMap({
             <polygon points="214,676 260,726 298,764 236,784 214,732" fill="#8EAE9E" opacity="0.5" />
             <polygon points="193,710 214,676 235,710 222,702 214,713 204,702" fill="#F6FAF5" opacity="0.92" />
             <GpuComputePadSvg x={156} y={774} scale={0.58} />
-            <AiResearchTowerSvg x={208} y={752} scale={0.86} />
+            <AiResearchTowerSvg x={208} y={752} scale={0.86} isNight={isNight} />
 
             <MobileIslandPill
               x={MOBILE_WORLD_ISLANDS['ai-frontier'].pillPos.x}
@@ -538,6 +556,14 @@ export function MobileWorldMap({
               </text>
             </g>
           </g>
+
+          <LivingMapTintAndFireflies
+            prefix="world-mobile"
+            width={MOBILE_WORLD_VIEWBOX.width}
+            height={MOBILE_WORLD_VIEWBOX.height}
+            resolvedPreset={resolvedPreset}
+            isMobile
+          />
         </svg>
       </div>
     </section>

@@ -139,6 +139,17 @@ export const VI = {
     skyPresetAria: 'Chọn thời điểm bầu trời 3D',
     zenMode: 'Ngắm cảnh (H)',
     exitZenMode: 'Hiện giao diện (H / Esc)',
+    timeLapse: 'Thước Phim Hành Trình',
+    timeLapseShort: 'Thước phim',
+    timeLapseExit: 'Thoát thước phim (Esc)',
+    timeLapsePreviewCaption: 'Hành trình của bạn bắt đầu từ đây…',
+    timeLapseCompletedPrefix: 'Hoàn thành:',
+  },
+  backupReminder: {
+    message: 'Đã lâu chưa sao lưu hành trình — xuất JSON để giữ ký ức nhé',
+    openBackupBtn: 'Sao lưu ngay',
+    dismissAria: 'Nhắc lại sau 7 ngày',
+    dismissLabel: 'Để sau',
   },
   dioramaControls: {
     keyboardHint: 'WASD di chuyển · Giữ Space bay · E mở cột mốc · C gọi ánh sáng',
@@ -487,6 +498,10 @@ export const VI = {
       copiedToast: 'Đã sao chép Markdown CV vào bộ nhớ tạm.',
       downloadedToast: 'Đã tải xuống tệp hồ sơ năng lực (.md).',
       savedEvidenceToast: 'Đã thêm bằng chứng mới vào kho.',
+      backupCardHeading: 'Sao lưu & Khôi phục dữ liệu (JSON)',
+      backupCardDesc: 'Lưu toàn bộ cột mốc để giữ ký ức hành trình an toàn trên máy.',
+      exportJsonBtn: 'Xuất JSON',
+      importJsonBtn: 'Nhập JSON',
     },
     detailBox: {
       heading: 'Hộp Ký Ức & Bằng Chứng',

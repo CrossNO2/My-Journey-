@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -14,7 +14,9 @@ import {
   Pin,
   PinOff,
   Plus,
+  ShieldCheck,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { VI } from '../i18n/vi';
@@ -28,6 +30,7 @@ import type {
   WeeklyLoadLog,
 } from '../types/companion';
 import type { Milestone } from '../types/journey';
+import { recordBackupTimestamp } from '../utils/backupReminder';
 import {
   computeWorkloadAnalysis,
   getCurrentWeekKey,
@@ -37,14 +40,18 @@ import {
   generatePortfolioMarkdown,
 } from '../utils/exportPortfolioMd';
 
-type CompanionTab = 'load' | 'devlog' | 'evidence';
+export type CompanionTab = 'load' | 'devlog' | 'evidence';
 
 interface CompanionModalProps {
   milestones: Milestone[];
   companionState: CompanionState;
+  initialTab?: CompanionTab;
   onChangeCompanionState: (
     updater: CompanionState | ((prev: CompanionState) => CompanionState),
   ) => void;
+  onExportJson?: () => void;
+  onImportJson?: (file: File) => void;
+  onBackupRecorded?: (isoTimestamp: string) => void;
   onClose: () => void;
   onNotify?: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -83,11 +90,16 @@ function createCompanionId(prefix: string): string {
 export function CompanionModal({
   milestones,
   companionState,
+  initialTab = 'load',
   onChangeCompanionState,
+  onExportJson,
+  onImportJson,
+  onBackupRecorded,
   onClose,
   onNotify,
 }: CompanionModalProps) {
-  const [activeTab, setActiveTab] = useState<CompanionTab>('load');
+  const [activeTab, setActiveTab] = useState<CompanionTab>(initialTab);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Devlog form state
   const [winsText, setWinsText] = useState('');
@@ -254,6 +266,8 @@ export function CompanionModal({
   const handleCopyMarkdown = async () => {
     try {
       await navigator.clipboard.writeText(markdownPreview);
+      const iso = recordBackupTimestamp();
+      onBackupRecorded?.(iso);
       setCopiedRecently(true);
       window.setTimeout(() => setCopiedRecently(false), 2000);
       onNotify?.(VI.companion.evidenceTab.copiedToast, 'success');
@@ -265,6 +279,8 @@ export function CompanionModal({
   const handleDownloadMarkdown = () => {
     const dateSlug = new Date().toISOString().slice(0, 10);
     downloadMarkdownFile(`ptit-2029-portfolio-${dateSlug}.md`, markdownPreview);
+    const iso = recordBackupTimestamp();
+    onBackupRecorded?.(iso);
     onNotify?.(VI.companion.evidenceTab.downloadedToast, 'success');
   };
 
@@ -1151,6 +1167,58 @@ export function CompanionModal({
                           </div>
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {/* JSON Journey Backup & Restore Card */}
+                  {onExportJson && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#B8D4C3] bg-[#EAF2E8]/70 p-3.5">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#426B62]" />
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-semibold text-[#233834]">
+                            {VI.companion.evidenceTab.backupCardHeading}
+                          </h4>
+                          <p className="mt-0.5 text-[11px] text-[#516B64]">
+                            {VI.companion.evidenceTab.backupCardDesc}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={onExportJson}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#426B62] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#34564E]"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>{VI.companion.evidenceTab.exportJsonBtn}</span>
+                        </button>
+                        {onImportJson && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => backupFileInputRef.current?.click()}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-white px-3 py-1.5 text-xs font-semibold text-[#233834] transition-colors hover:bg-[#F6FAF5]"
+                            >
+                              <Upload className="h-3.5 w-3.5 text-[#729F91]" />
+                              <span>{VI.companion.evidenceTab.importJsonBtn}</span>
+                            </button>
+                            <input
+                              ref={backupFileInputRef}
+                              type="file"
+                              accept="application/json,.json"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) {
+                                  onImportJson(file);
+                                  e.target.value = '';
+                                }
+                              }}
+                              className="hidden"
+                            />
+                          </>
+                        )}
+                      </div>
                     </div>
                   )}
 

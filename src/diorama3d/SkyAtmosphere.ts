@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  resolveSkyPreset,
+  type ResolvedSkyPreset,
+  type SkyTimePreset,
+} from '../store/skyPresetStore';
 import { DIORAMA_PALETTE } from './palette';
 import {
   createAuroraMaterial,
@@ -6,8 +11,7 @@ import {
   type RimLightUniforms,
 } from './shaders';
 
-export type SkyTimePreset = 'sunset' | 'dawn' | 'twilight-night' | 'auto';
-export type ResolvedSkyPreset = 'sunset' | 'dawn' | 'twilight-night';
+export { resolveSkyPreset, type ResolvedSkyPreset, type SkyTimePreset };
 
 interface SkyPresetConfig {
   skyZenith: THREE.Color;
@@ -112,14 +116,6 @@ const SKY_PRESETS: Record<ResolvedSkyPreset, SkyPresetConfig> = {
     sunbeamOpacityScale: 0.28,
   },
 };
-
-export function resolveSkyPreset(preset: SkyTimePreset): ResolvedSkyPreset {
-  if (preset !== 'auto') return preset;
-  const hour = new Date().getHours();
-  if (hour >= 5 && hour <= 10) return 'dawn';
-  if (hour >= 11 && hour <= 17) return 'sunset';
-  return 'twilight-night';
-}
 
 function dampColor(current: THREE.Color, target: THREE.Color, lambda: number, dt: number): void {
   current.r = THREE.MathUtils.damp(current.r, target.r, lambda, dt);

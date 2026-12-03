@@ -3,16 +3,14 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Compass,
   Eye,
   EyeOff,
+  Film,
   Maximize2,
-  MoonStar,
   Plus,
   Sparkles,
-  Sunrise,
-  Sunset,
+  X,
 } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -20,12 +18,16 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { SkyPresetSwitcher } from '../components/SkyPresetSwitcher';
+import { INITIAL_STRUCTURE_ANCHORS } from '../data/structureRegistry';
 import { WORLD_ISLANDS } from '../data/worldGeometry';
 import { VI } from '../i18n/vi';
+import { useSkyPreset, type SkyTimePreset } from '../store/skyPresetStore';
 import type { IslandId, Milestone } from '../types/journey';
 import {
   calculateIslandProgress,
   compareMilestonesChronologically,
+  formatDateRange,
   resolveMilestoneIsland,
 } from '../utils/progress';
 import { proceduralSfx } from '../utils/proceduralSfx';
@@ -36,10 +38,11 @@ import {
   type TeleportPortal,
   type TravelerBirdGuideState,
 } from './sceneBuilder';
-import { SkyAtmosphere, type SkyTimePreset } from './SkyAtmosphere';
+import { SkyAtmosphere } from './SkyAtmosphere';
 import {
   CameraDirector,
   computeOverviewCamera,
+  type TimeLapseStop,
   WORLD_OVERVIEW_TARGET,
 } from './CameraDirector';
 import { MobileControls } from './MobileControls';
@@ -67,17 +70,38 @@ export interface DioramaWorld3DProps {
 }
 
 const ISLAND_ORDER: IslandId[] = ['foundation', 'arena', 'cloud', 'ai-frontier'];
+const REGISTRY_ORDER_IDS = Object.keys(INITIAL_STRUCTURE_ANCHORS);
+const REGISTRY_ORDER_INDEX = new Map<string, number>(
+  REGISTRY_ORDER_IDS.map((id, idx) => [id, idx]),
+);
 
-const SKY_PRESET_OPTIONS: Array<{
-  id: SkyTimePreset;
-  label: string;
-  Icon: typeof Sunset;
-}> = [
-  { id: 'sunset', label: VI.worldMap.skyPresets.sunset, Icon: Sunset },
-  { id: 'dawn', label: VI.worldMap.skyPresets.dawn, Icon: Sunrise },
-  { id: 'twilight-night', label: VI.worldMap.skyPresets['twilight-night'], Icon: MoonStar },
-  { id: 'auto', label: VI.worldMap.skyPresets.auto, Icon: Clock },
-];
+interface TimeLapseCaptionStop {
+  id: string;
+  title: string;
+  dateLabel: string;
+  isPreview: boolean;
+}
+
+function formatTimeLapseCompletionDate(milestone: Milestone): string {
+  if (milestone.completedAt) {
+    const parsed = new Date(milestone.completedAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      const dd = String(parsed.getDate()).padStart(2, '0');
+      const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+      const yyyy = parsed.getFullYear();
+      return `${VI.worldMap.timeLapseCompletedPrefix} ${dd}/${mm}/${yyyy}`;
+    }
+  }
+  const fallback =
+    milestone.dateDisplay?.trim() ||
+    formatDateRange(
+      milestone.date,
+      milestone.endDate,
+      milestone.datePrecision,
+      milestone.endDatePrecision,
+    );
+  return `${VI.worldMap.timeLapseCompletedPrefix} ${fallback}`;
+}
 
 function projectToScreen(
   worldPos: THREE.Vector3,
@@ -120,8 +144,13 @@ export function DioramaWorld3D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(() => !isWebGLAvailable());
   const [showLabels, setShowLabels] = useState(true);
-  const [skyPreset, setSkyPreset] = useState<SkyTimePreset>('sunset');
+  const [skyPreset] = useSkyPreset();
   const [dawnPreview, setDawnPreview] = useState(false);
+  const [timeLapseTour, setTimeLapseTour] = useState<{
+    active: boolean;
+    stopIndex: number;
+    stops: TimeLapseCaptionStop[];
+  }>({ active: false, stopIndex: 0, stops: [] });
   const [internalZenMode, setInternalZenMode] = useState(false);
   const zenMode = controlledZenMode ?? internalZenMode;
   const setZenMode = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -158,6 +187,28 @@ export function DioramaWorld3D({
   const graduationPinRef = useRef<HTMLButtonElement | null>(null);
   const milestonePinRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const portalPinRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const portalFlashRef = useRef<HTMLDivElement | null>(null);
+
+  // Preallocated portal teleport cinematic state (zero per-frame GC)
+  const teleportStateRef = useRef({
+    active: false,
+    phase: 'ENTERING' as 'ENTERING' | 'EMERGING',
+    elapsed: 0,
+    fromIsland: 'foundation' as IslandId,
+    toIsland: 'cloud' as IslandId,
+    sourcePortal: null as TeleportPortal | null,
+    destPortal: null as TeleportPortal | null,
+    startPos: new THREE.Vector3(),
+    destSpawnPos: new THREE.Vector3(),
+    destYaw: 0,
+    tmpPos: new THREE.Vector3(),
+    flashTriggered: false,
+  });
+  const skipNextIslandEnterRef = useRef<IslandId | null>(null);
+  const startPortalTeleportRef = useRef<(toIsland: IslandId) => void>(() => {});
+  const stopTimeLapseRef = useRef<() => void>(() => {});
+  const toggleTimeLapseRef = useRef<() => void>(() => {});
+  const timeLapseActiveRef = useRef<boolean>(false);
 
   // Latest props in refs for event listeners & RAF loop
   const activeIslandRef = useRef<IslandId | null>(activeIslandId);
@@ -183,7 +234,11 @@ export function DioramaWorld3D({
     zenModeRef.current = zenMode;
   }, [zenMode]);
 
-  // Keyboard shortcut: 'H' toggles Zen Mode, 'Esc' exits Zen Mode
+  useEffect(() => {
+    timeLapseActiveRef.current = timeLapseTour.active;
+  }, [timeLapseTour.active]);
+
+  // Keyboard shortcut: 'H' toggles Zen Mode, 'Esc' exits Time-Lapse or Zen Mode
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -206,12 +261,19 @@ export function DioramaWorld3D({
         } else {
           setInternalZenMode(nextZen);
         }
-      } else if (e.key === 'Escape' && zenModeRef.current) {
-        e.preventDefault();
-        if (onZenModeChange) {
-          onZenModeChange(false);
-        } else {
-          setInternalZenMode(false);
+      } else if (e.key === 'Escape') {
+        if (timeLapseActiveRef.current && !detailOpenRef.current) {
+          e.preventDefault();
+          stopTimeLapseRef.current();
+          return;
+        }
+        if (zenModeRef.current) {
+          e.preventDefault();
+          if (onZenModeChange) {
+            onZenModeChange(false);
+          } else {
+            setInternalZenMode(false);
+          }
         }
       }
     };
@@ -325,7 +387,17 @@ export function DioramaWorld3D({
     const traveler = skyTravelerRef.current;
     if (!director || !physics || !traveler) return;
 
+    if (timeLapseActiveRef.current) {
+      stopTimeLapseRef.current();
+    }
+
     if (activeIslandId === null) {
+      teleportStateRef.current.active = false;
+      traveler.rootGroup.scale.setScalar(1);
+      physics.setInputPaused(false);
+      if (portalFlashRef.current) {
+        portalFlashRef.current.style.opacity = '0';
+      }
       traveler.rootGroup.visible = false;
       emitNearbyMilestone(null);
       const w = containerRef.current?.clientWidth ?? window.innerWidth;
@@ -334,6 +406,9 @@ export function DioramaWorld3D({
       const overview = computeOverviewCamera(aspect);
       baseFovRef.current = overview.fov;
       director.enterOverview(aspect, false);
+    } else if (skipNextIslandEnterRef.current === activeIslandId) {
+      skipNextIslandEnterRef.current = null;
+      traveler.rootGroup.visible = true;
     } else {
       const topo = ISLAND_TOPOLOGY[activeIslandId];
       const dropFromSky = true;
@@ -345,6 +420,7 @@ export function DioramaWorld3D({
         dropFromSky,
       );
       traveler.rootGroup.visible = true;
+      traveler.rootGroup.scale.setScalar(1);
       traveler.setTransform(
         physics.position.x,
         physics.position.y,
@@ -360,6 +436,7 @@ export function DioramaWorld3D({
     if (webglUnavailable) return;
     const container = containerRef.current;
     if (!container) return;
+    const teleportState = teleportStateRef.current;
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -495,11 +572,80 @@ export function DioramaWorld3D({
     triggerSkyCallRef.current = triggerSkyCall;
 
     const handleTeleportToIsland = (toIsland: IslandId) => {
+      const fromIsland = activeIslandRef.current;
+      const handle = worldHandleRef.current;
+      const ts = teleportStateRef.current;
+      if (
+        !handle ||
+        fromIsland === null ||
+        fromIsland === toIsland ||
+        ts.active ||
+        timeLapseActiveRef.current
+      ) {
+        return;
+      }
+
+      const sourcePortal =
+        handle.teleportPortals.find(
+          (p) => p.fromIsland === fromIsland && p.toIsland === toIsland,
+        ) ??
+        handle.teleportPortals.find((p) => p.fromIsland === fromIsland) ??
+        null;
+
+      if (!sourcePortal) {
+        proceduralSfx.unlock();
+        proceduralSfx.playPortalTeleport();
+        setNearbyPortal(null);
+        callbacksRef.current.onSelectIsland(toIsland);
+        return;
+      }
+
+      const destPortal =
+        handle.teleportPortals.find(
+          (p) => p.fromIsland === toIsland && p.toIsland === fromIsland,
+        ) ??
+        handle.teleportPortals.find((p) => p.fromIsland === toIsland) ??
+        null;
+
       proceduralSfx.unlock();
-      proceduralSfx.playWingSpread();
+      proceduralSfx.playPortalTeleport();
       setNearbyPortal(null);
-      callbacksRef.current.onSelectIsland(toIsland);
+      emitNearbyMilestone(null);
+      physics.setInputPaused(true);
+
+      ts.active = true;
+      ts.phase = 'ENTERING';
+      ts.elapsed = 0;
+      ts.fromIsland = fromIsland;
+      ts.toIsland = toIsland;
+      ts.sourcePortal = sourcePortal;
+      ts.destPortal = destPortal;
+      ts.startPos.copy(physics.position);
+      ts.flashTriggered = false;
+
+      if (destPortal) {
+        ts.destSpawnPos.copy(destPortal.frontPos);
+        ts.destYaw = Math.atan2(
+          destPortal.frontPos.x - destPortal.worldPos.x,
+          destPortal.frontPos.z - destPortal.worldPos.z,
+        );
+      } else {
+        const destTopo = ISLAND_TOPOLOGY[toIsland];
+        ts.destSpawnPos.set(
+          destTopo.center3D.x + destTopo.spawnUV.u * destTopo.radius3D,
+          destTopo.center3D.y + 1.5,
+          destTopo.center3D.z + destTopo.spawnUV.v * destTopo.radius3D,
+        );
+        ts.destYaw = 0;
+      }
+
+      skyTraveler.emitPortalRing(
+        sourcePortal.worldPos.x,
+        sourcePortal.worldPos.y + 0.05,
+        sourcePortal.worldPos.z,
+      );
     };
+    startPortalTeleportRef.current = handleTeleportToIsland;
 
     const physics = new TravelerPhysics({
       onInteract: (milestoneId) => {
@@ -717,9 +863,94 @@ export function DioramaWorld3D({
       const handle = worldHandleRef.current;
       const currentIsland = activeIslandRef.current;
       const isIslandMode = currentIsland !== null;
+      const ts = teleportStateRef.current;
+      const isTimeLapse = timeLapseActiveRef.current;
 
-      skyTraveler.rootGroup.visible = isIslandMode;
-      if (handle && isIslandMode) {
+      skyTraveler.rootGroup.visible = isIslandMode || ts.active;
+
+      if (ts.active) {
+        ts.elapsed += delta;
+        if (ts.phase === 'ENTERING') {
+          const p = Math.min(1, ts.elapsed / 0.35);
+          const ease = p * p;
+          const targetX = ts.sourcePortal ? ts.sourcePortal.worldPos.x : ts.startPos.x;
+          const targetY = ts.sourcePortal ? ts.sourcePortal.worldPos.y + 0.55 : ts.startPos.y + 0.55;
+          const targetZ = ts.sourcePortal ? ts.sourcePortal.worldPos.z : ts.startPos.z;
+          ts.tmpPos.set(
+            THREE.MathUtils.lerp(ts.startPos.x, targetX, ease),
+            THREE.MathUtils.lerp(ts.startPos.y, targetY, ease),
+            THREE.MathUtils.lerp(ts.startPos.z, targetZ, ease),
+          );
+          const scale = Math.max(0.02, 1 - ease * 0.96);
+          skyTraveler.setTransform(
+            ts.tmpPos.x,
+            ts.tmpPos.y,
+            ts.tmpPos.z,
+            physics.yaw + ease * Math.PI * 1.35,
+          );
+          skyTraveler.rootGroup.scale.setScalar(scale);
+          ts.sourcePortal?.setGlow(1.0 + Math.sin(p * Math.PI) * 1.2);
+          skyTraveler.update(delta, elapsed, 0, false);
+
+          if (p >= 0.72 && !ts.flashTriggered) {
+            ts.flashTriggered = true;
+            if (portalFlashRef.current) {
+              portalFlashRef.current.style.opacity = '0.72';
+            }
+          }
+
+          if (ts.elapsed >= 0.35) {
+            ts.sourcePortal?.setGlow(0);
+            ts.phase = 'EMERGING';
+            ts.elapsed = 0;
+
+            physics.spawnAtWorld(
+              ts.toIsland,
+              ts.destSpawnPos.x,
+              ts.destSpawnPos.y,
+              ts.destSpawnPos.z,
+              ts.destYaw,
+            );
+            skipNextIslandEnterRef.current = ts.toIsland;
+            callbacksRef.current.onSelectIsland(ts.toIsland);
+            cameraDirector.enterIsland(physics.position, ts.destYaw, false);
+            skyTraveler.rootGroup.scale.setScalar(0.02);
+            skyTraveler.emitPortalRing(
+              physics.position.x,
+              physics.position.y + 0.04,
+              physics.position.z,
+            );
+          }
+        } else {
+          const p = Math.min(1, ts.elapsed / 0.35);
+          if (ts.elapsed >= 0.08 && portalFlashRef.current) {
+            portalFlashRef.current.style.opacity = '0';
+          }
+          const easeOut = 1 - Math.pow(1 - p, 2.4);
+          const startX = ts.destPortal ? ts.destPortal.worldPos.x : physics.position.x;
+          const startY = ts.destPortal ? ts.destPortal.worldPos.y + 0.45 : physics.position.y + 0.45;
+          const startZ = ts.destPortal ? ts.destPortal.worldPos.z : physics.position.z;
+          ts.tmpPos.set(
+            THREE.MathUtils.lerp(startX, physics.position.x, easeOut),
+            THREE.MathUtils.lerp(startY, physics.position.y, easeOut),
+            THREE.MathUtils.lerp(startZ, physics.position.z, easeOut),
+          );
+          skyTraveler.setTransform(ts.tmpPos.x, ts.tmpPos.y, ts.tmpPos.z, ts.destYaw);
+          skyTraveler.rootGroup.scale.setScalar(0.02 + easeOut * 0.98);
+          ts.destPortal?.setGlow(Math.max(0, (1 - p) * 2.0));
+          skyTraveler.update(delta, elapsed, 0, false);
+
+          if (p >= 1) {
+            skyTraveler.rootGroup.scale.setScalar(1);
+            ts.destPortal?.setGlow(0);
+            ts.active = false;
+            physics.setInputPaused(false);
+            if (portalFlashRef.current) {
+              portalFlashRef.current.style.opacity = '0';
+            }
+          }
+        }
+      } else if (handle && isIslandMode) {
         physics.update(
           delta,
           elapsed,
@@ -734,6 +965,7 @@ export function DioramaWorld3D({
       cameraDirector.update(delta, {
         travelerPos: physics.position,
         travelerVel: physics.velocity,
+        travelerYaw: physics.yaw,
         isGliding: physics.isGliding,
         detailOpen: detailOpenRef.current,
         isMobile: currentWidth < 640,
@@ -787,7 +1019,7 @@ export function DioramaWorld3D({
         ISLAND_ORDER.forEach((id) => {
           const el = islandPinRefs.current[id];
           if (!el) return;
-          if (currentIsland !== null) {
+          if (currentIsland !== null || isTimeLapse) {
             el.style.opacity = '0';
             el.style.pointerEvents = 'none';
             return;
@@ -812,7 +1044,7 @@ export function DioramaWorld3D({
         // "Bạn đang ở đây" beacon pin
         const beaconEl = beaconPinRef.current;
         if (beaconEl) {
-          if (currentIsland !== null) {
+          if (currentIsland !== null || isTimeLapse) {
             beaconEl.style.opacity = '0';
           } else {
             const proj = projectToScreen(
@@ -835,8 +1067,9 @@ export function DioramaWorld3D({
         const gradEl = graduationPinRef.current;
         if (gradEl) {
           const showGrad =
-            currentIsland === null ||
-            (currentIsland === 'ai-frontier' && showLabelsRef.current);
+            !isTimeLapse &&
+            (currentIsland === null ||
+              (currentIsland === 'ai-frontier' && showLabelsRef.current));
           if (!showGrad) {
             gradEl.style.opacity = '0';
             gradEl.style.pointerEvents = 'none';
@@ -872,7 +1105,7 @@ export function DioramaWorld3D({
         handle.milestonePins.forEach((pin) => {
           const el = milestonePinRefs.current[pin.id];
           if (!el) return;
-          if (currentIsland !== pin.islandId || !showLabelsRef.current) {
+          if (isTimeLapse || currentIsland !== pin.islandId || !showLabelsRef.current) {
             el.style.opacity = '0';
             el.style.pointerEvents = 'none';
             return;
@@ -915,7 +1148,7 @@ export function DioramaWorld3D({
         handle.teleportPortals.forEach((portal) => {
           const el = portalPinRefs.current[portal.id];
           if (!el) return;
-          if (currentIsland !== portal.fromIsland || !showLabelsRef.current) {
+          if (isTimeLapse || currentIsland !== portal.fromIsland || !showLabelsRef.current) {
             el.style.opacity = '0';
             el.style.pointerEvents = 'none';
             return;
@@ -968,6 +1201,8 @@ export function DioramaWorld3D({
     }
 
     return () => {
+      timeLapseActiveRef.current = false;
+      teleportState.active = false;
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId);
       }
@@ -1013,6 +1248,14 @@ export function DioramaWorld3D({
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene || !worldHandleRef.current) return;
+    if (timeLapseActiveRef.current) {
+      stopTimeLapseRef.current();
+    }
+    if (teleportStateRef.current.active) {
+      teleportStateRef.current.active = false;
+      skyTravelerRef.current?.rootGroup.scale.setScalar(1);
+      physicsRef.current?.setInputPaused(false);
+    }
     const isMobileCurrent = window.innerWidth < 640;
     worldHandleRef.current.dispose();
     const nextHandle = buildDioramaWorld(scene, milestones, {
@@ -1029,6 +1272,147 @@ export function DioramaWorld3D({
     );
   }, [milestones]);
 
+  // Register Time-Lapse camera handlers after scene/director ref effects
+  useEffect(() => {
+    const stopTimeLapse = () => {
+      if (!timeLapseActiveRef.current) return;
+      timeLapseActiveRef.current = false;
+      const w = containerRef.current?.clientWidth ?? window.innerWidth;
+      const h = containerRef.current?.clientHeight ?? window.innerHeight;
+      cameraDirectorRef.current?.exitTimeLapse({
+        travelerPos: physicsRef.current?.position,
+        travelerYaw: physicsRef.current?.yaw,
+        aspect: w / Math.max(1, h),
+      });
+      physicsRef.current?.setInputPaused(false);
+      setTimeLapseTour({ active: false, stopIndex: 0, stops: [] });
+    };
+
+    const toggleTimeLapse = () => {
+      if (teleportStateRef.current.active) return;
+      if (timeLapseActiveRef.current) {
+        stopTimeLapse();
+        return;
+      }
+
+      const handle = worldHandleRef.current;
+      const director = cameraDirectorRef.current;
+      const physics = physicsRef.current;
+      if (!handle || !director || !physics) return;
+
+      const currentMilestones = milestonesRef.current;
+      const completed = currentMilestones.filter(
+        (m) => m.status === 'Completed' && handle.structures.has(m.id),
+      );
+
+      const directorStops: TimeLapseStop[] = [];
+      const captionStops: TimeLapseCaptionStop[] = [];
+
+      if (completed.length > 0) {
+        const sorted = [...completed].sort((a, b) => {
+          const aTime = a.completedAt ? Date.parse(a.completedAt) : NaN;
+          const bTime = b.completedAt ? Date.parse(b.completedAt) : NaN;
+          const aHas = Number.isFinite(aTime);
+          const bHas = Number.isFinite(bTime);
+          if (aHas && bHas) {
+            if (aTime !== bTime) return aTime - bTime;
+          } else if (aHas !== bHas) {
+            return aHas ? 1 : -1;
+          }
+          const regA = REGISTRY_ORDER_INDEX.get(a.id);
+          const regB = REGISTRY_ORDER_INDEX.get(b.id);
+          if (regA !== undefined && regB !== undefined) return regA - regB;
+          if (regA !== undefined) return -1;
+          if (regB !== undefined) return 1;
+          return compareMilestonesChronologically(a, b);
+        });
+
+        for (const m of sorted) {
+          const struct = handle.structures.get(m.id);
+          if (!struct) continue;
+          directorStops.push({
+            id: m.id,
+            targetPos: struct.worldPos.clone(),
+            facingYaw: struct.group.rotation.y,
+            distance: m.id === 'ptit-graduation-2029' ? 8.4 : 6.8,
+          });
+          captionStops.push({
+            id: m.id,
+            title: m.title,
+            dateLabel: formatTimeLapseCompletionDate(m),
+            isPreview: false,
+          });
+        }
+      } else {
+        const candidateIds = REGISTRY_ORDER_IDS.slice(0, 3);
+        for (const id of candidateIds) {
+          const struct = handle.structures.get(id);
+          if (!struct) continue;
+          const m = currentMilestones.find((item) => item.id === id);
+          directorStops.push({
+            id,
+            targetPos: struct.worldPos.clone(),
+            facingYaw: struct.group.rotation.y,
+            distance: 6.8,
+          });
+          captionStops.push({
+            id,
+            title: m?.title ?? id,
+            dateLabel: VI.worldMap.timeLapsePreviewCaption,
+            isPreview: true,
+          });
+        }
+        if (directorStops.length === 0) {
+          for (const [id, struct] of handle.structures) {
+            if (directorStops.length >= 3) break;
+            const m = currentMilestones.find((item) => item.id === id);
+            directorStops.push({
+              id,
+              targetPos: struct.worldPos.clone(),
+              facingYaw: struct.group.rotation.y,
+              distance: 6.8,
+            });
+            captionStops.push({
+              id,
+              title: m?.title ?? id,
+              dateLabel: VI.worldMap.timeLapsePreviewCaption,
+              isPreview: true,
+            });
+          }
+        }
+      }
+
+      if (directorStops.length === 0) return;
+
+      physics.setInputPaused(true);
+      setNearbyPortal(null);
+      emitNearbyMilestone(null);
+      proceduralSfx.unlock();
+      timeLapseActiveRef.current = true;
+
+      const started = director.startTimeLapse(
+        directorStops,
+        (stopIndex) => {
+          setTimeLapseTour({ active: true, stopIndex, stops: captionStops });
+          proceduralSfx.playTimeLapseNote(stopIndex);
+        },
+        () => {
+          timeLapseActiveRef.current = false;
+          physicsRef.current?.setInputPaused(false);
+          setTimeLapseTour({ active: false, stopIndex: 0, stops: [] });
+        },
+      );
+
+      if (!started) {
+        timeLapseActiveRef.current = false;
+        physics.setInputPaused(false);
+      }
+    };
+
+    stopTimeLapseRef.current = stopTimeLapse;
+    toggleTimeLapseRef.current = toggleTimeLapse;
+  }, []);
+
   if (webglUnavailable) {
     return <>{fallbackContent}</>;
   }
@@ -1039,34 +1423,42 @@ export function DioramaWorld3D({
     ? 'opacity-0 pointer-events-none [&_*]:pointer-events-none transition-opacity duration-300'
     : 'opacity-100 transition-opacity duration-300';
 
-  const skyPresetSwitcher = (
-    <div
-      role="group"
-      aria-label={VI.worldMap.skyPresetAria}
-      className="inline-flex items-center rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 p-0.5 shadow-sm backdrop-blur-md"
+  const skyPresetSwitcher = <SkyPresetSwitcher />;
+
+  const timeLapseButton = (
+    <button
+      type="button"
+      onClick={() => toggleTimeLapseRef.current()}
+      aria-pressed={timeLapseTour.active}
+      title={
+        timeLapseTour.active
+          ? VI.worldMap.timeLapseExit
+          : VI.worldMap.timeLapse
+      }
+      aria-label={
+        timeLapseTour.active
+          ? VI.worldMap.timeLapseExit
+          : VI.worldMap.timeLapse
+      }
+      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-sm backdrop-blur-md transition-colors ${
+        timeLapseTour.active
+          ? 'border-[#FFE89E] bg-[#FFF4D2] text-[#5C4418] hover:bg-[#FFEEC0]'
+          : 'border-[#B8D4C3] bg-[#F6FAF5]/95 text-[#233834] hover:bg-white'
+      }`}
     >
-      {SKY_PRESET_OPTIONS.map(({ id, label, Icon }) => {
-        const active = skyPreset === id;
-        return (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setSkyPreset(id)}
-            aria-pressed={active}
-            title={label}
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
-              active
-                ? 'bg-[#426B62] text-white shadow-xs'
-                : 'text-[#516B64] hover:text-[#233834]'
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden md:inline">{label}</span>
-          </button>
-        );
-      })}
-    </div>
+      <Film
+        className={`h-3.5 w-3.5 shrink-0 ${
+          timeLapseTour.active ? 'text-[#B57C1E]' : 'text-[#426B62]'
+        }`}
+      />
+      <span className="hidden xl:inline">{VI.worldMap.timeLapseShort}</span>
+    </button>
   );
+
+  const currentTimeLapseStop =
+    timeLapseTour.active && timeLapseTour.stops[timeLapseTour.stopIndex]
+      ? timeLapseTour.stops[timeLapseTour.stopIndex]
+      : null;
 
   const isGraduated = graduationMilestone?.status === 'Completed';
   const dawnPreviewButton = !isGraduated ? (
@@ -1114,19 +1506,76 @@ export function DioramaWorld3D({
           className={`h-full w-full ${isHoveringInteractive ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'}`}
         />
 
-        {/* Subtle Zen Mode Cinematic Letterbox */}
+        {/* Reused Soft White-Gold Portal Flash Overlay (no per-frame React state) */}
+        <div
+          ref={portalFlashRef}
+          aria-hidden="true"
+          className="portal-flash-overlay pointer-events-none absolute inset-0 z-30 opacity-0 transition-opacity duration-300 ease-out"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, rgba(255, 252, 238, 0.94) 0%, rgba(255, 232, 158, 0.65) 45%, rgba(255, 248, 231, 0.16) 100%)',
+          }}
+        />
+
+        {/* Subtle Zen Mode & Time-Lapse Cinematic Letterbox */}
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-x-0 top-0 z-30 h-6 bg-[#181220]/70 transition-transform duration-500 ease-out ${
-            zenMode ? 'translate-y-0' : '-translate-y-full'
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 bg-[#181220]/75 transition-all duration-500 ease-out ${
+            timeLapseTour.active && !zenMode
+              ? 'h-9 translate-y-0 sm:h-11'
+              : zenMode
+                ? 'h-6 translate-y-0'
+                : 'h-6 -translate-y-full'
           }`}
         />
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 h-6 bg-[#181220]/70 transition-transform duration-500 ease-out ${
-            zenMode ? 'translate-y-0' : 'translate-y-full'
+          className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 bg-[#181220]/75 transition-all duration-500 ease-out ${
+            timeLapseTour.active && !zenMode
+              ? 'h-9 translate-y-0 sm:h-11'
+              : zenMode
+                ? 'h-6 translate-y-0'
+                : 'h-6 translate-y-full'
           }`}
         />
+
+        {/* Journey Time-Lapse Minimal Caption Card (updates only at stop boundaries) */}
+        {currentTimeLapseStop && (
+          <div
+            className={`pointer-events-none absolute inset-x-3 bottom-11 z-40 flex justify-center sm:bottom-14 ${zenOverlayClass}`}
+          >
+            <div
+              key={`${currentTimeLapseStop.id}-${timeLapseTour.stopIndex}`}
+              className="time-lapse-caption pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-2xl border border-[#FFE89E]/55 bg-[#221B2C]/88 px-4 py-2.5 text-[#FFF8F0] shadow-xl backdrop-blur-md"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-[#FFE89E]">
+                  <Film className="h-3 w-3 shrink-0" />
+                  <span>{VI.worldMap.timeLapse}</span>
+                  <span className="rounded-full bg-[#FFE89E]/18 px-1.5 py-0.5 text-[10px] text-[#FFF4C8]">
+                    {String(timeLapseTour.stopIndex + 1).padStart(2, '0')}/
+                    {String(timeLapseTour.stops.length).padStart(2, '0')}
+                  </span>
+                </div>
+                <p className="font-serif-journal mt-0.5 truncate text-sm font-semibold text-[#FFF8F0]">
+                  {currentTimeLapseStop.title}
+                </p>
+                <p className="truncate text-[11px] font-medium text-[#F6DDD0]">
+                  {currentTimeLapseStop.dateLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => stopTimeLapseRef.current()}
+                title={VI.worldMap.timeLapseExit}
+                aria-label={VI.worldMap.timeLapseExit}
+                className="shrink-0 cursor-pointer rounded-xl border border-[#F6DDD0]/30 bg-[#2B2238] p-1.5 text-[#FFF8F0] transition-colors hover:border-[#FFE89E] hover:text-[#FFE89E]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* World Mode Top Bar */}
         {activeIslandId === null && (
@@ -1141,15 +1590,17 @@ export function DioramaWorld3D({
               <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
                 {dawnPreviewButton}
                 {skyPresetSwitcher}
+                {timeLapseButton}
                 {zenModeButton}
                 {modeToggle && <div className="shrink-0">{modeToggle}</div>}
               </div>
             </div>
             {/* Mobile Quick Island Bar */}
-            <nav
-              aria-label={VI.worldMap.quickIslandBarAria}
-              className={`pointer-events-auto absolute inset-x-3 bottom-2.5 z-20 flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-[#F6DDD0]/35 bg-[#221B2C]/85 p-1.5 shadow-lg backdrop-blur-md sm:hidden ${zenOverlayClass}`}
-            >
+            {!timeLapseTour.active && (
+              <nav
+                aria-label={VI.worldMap.quickIslandBarAria}
+                className={`pointer-events-auto absolute inset-x-3 bottom-2.5 z-20 flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-[#F6DDD0]/35 bg-[#221B2C]/85 p-1.5 shadow-lg backdrop-blur-md sm:hidden ${zenOverlayClass}`}
+              >
               {ISLAND_ORDER.map((id) => {
                 const info = WORLD_ISLANDS[id];
                 const summary = islandSummaries[id];
@@ -1175,7 +1626,8 @@ export function DioramaWorld3D({
                   </button>
                 );
               })}
-            </nav>
+              </nav>
+            )}
           </>
         )}
 
@@ -1197,9 +1649,12 @@ export function DioramaWorld3D({
               <div className="hidden h-4 w-px bg-[#B8D4C3] sm:block" />
 
               <div className="flex items-center gap-2 px-1">
-                <span className="font-serif-journal text-sm font-bold text-[#233834]">
+                <h2
+                  data-testid="diorama-active-island-title"
+                  className="font-serif-journal text-sm font-bold text-[#233834]"
+                >
                   {activeIslandInfo.label}
-                </span>
+                </h2>
                 <span className="rounded-full bg-[#DCE9DD] px-2 py-0.5 text-[11px] font-semibold text-[#426B62]">
                   {activeSummary.completedCount}/{activeSummary.totalCount}{' '}
                   {VI.islandExplorer.doneSuffix}
@@ -1237,6 +1692,7 @@ export function DioramaWorld3D({
 
               {dawnPreviewButton}
               {skyPresetSwitcher}
+              {timeLapseButton}
               {zenModeButton}
               {modeToggle}
             </div>
@@ -1244,7 +1700,7 @@ export function DioramaWorld3D({
         )}
 
         {/* Island Mode Traveler Controls (Mobile Joystick/Jump + Desktop Keyboard Hint & [E] Prompt) */}
-        {activeIslandId !== null && (
+        {activeIslandId !== null && !timeLapseTour.active && (
           <div className={zenOverlayClass}>
             <MobileControls
               nearbyMilestone={nearbyMilestone}
@@ -1254,10 +1710,7 @@ export function DioramaWorld3D({
                 onSelectMilestone(milestone);
               }}
               onTeleport={(toIsland) => {
-                proceduralSfx.unlock();
-                proceduralSfx.playWingSpread();
-                setNearbyPortal(null);
-                onSelectIsland(toIsland);
+                startPortalTeleportRef.current(toIsland);
               }}
               onCall={() => triggerSkyCallRef.current()}
             />
@@ -1265,7 +1718,7 @@ export function DioramaWorld3D({
         )}
 
         {/* Mobile Island Milestone Stepper Bar */}
-        {activeIslandId !== null && focusedMilestone && activeIslandMilestones.length > 0 && (
+        {activeIslandId !== null && !timeLapseTour.active && focusedMilestone && activeIslandMilestones.length > 0 && (
           <nav
             aria-label={VI.islandExplorer.stepperAria}
             className={`pointer-events-auto absolute inset-x-3 bottom-2.5 z-20 flex items-center justify-between gap-1.5 rounded-2xl border border-[#F6DDD0]/35 bg-[#221B2C]/90 p-1.5 text-[#FFF8F0] shadow-lg backdrop-blur-md sm:hidden ${zenOverlayClass}`}
@@ -1449,10 +1902,7 @@ export function DioramaWorld3D({
                 }}
                 type="button"
                 onClick={() => {
-                  proceduralSfx.unlock();
-                  proceduralSfx.playWingSpread();
-                  setNearbyPortal(null);
-                  onSelectIsland(portal.toIsland);
+                  startPortalTeleportRef.current(portal.toIsland);
                 }}
                 style={{ opacity: 0, willChange: 'transform, opacity' }}
                 className={`absolute left-0 top-0 cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-bold shadow-md backdrop-blur-md transition-colors ${

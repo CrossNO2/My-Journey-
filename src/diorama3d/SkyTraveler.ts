@@ -50,6 +50,8 @@ export class SkyTraveler {
   public readonly hitMesh: THREE.Mesh;
 
   private readonly scene: THREE.Scene;
+  private readonly torsoMesh: THREE.Mesh;
+  private readonly collarMesh: THREE.Mesh;
   private readonly starPips: THREE.Mesh[] = [];
   private readonly capeBasePositions: Float32Array;
   private readonly trailGeo: THREE.BufferGeometry;
@@ -77,6 +79,20 @@ export class SkyTraveler {
   private callTimer = 0;
   private starPulseTimer = 0;
   private trailInit = false;
+
+  // Idle life procedural state (zero per-frame allocations)
+  private idleTime = 0;
+  private idleLifeBlend = 0;
+  private headLookTimer = 4.5;
+  private headLookActive = false;
+  private headLookElapsed = 0;
+  private headLookDuration = 2.4;
+  private headLookTargetYaw = 0;
+  private headLookCurrentYaw = 0;
+  private stretchTimer = 18.5;
+  private stretchActive = false;
+  private stretchElapsed = 0;
+  private stretchAmount = 0;
 
   // Reusable scratch vectors to avoid per-frame allocations
   private readonly tmpWorldCape = new THREE.Vector3();
@@ -112,10 +128,12 @@ export class SkyTraveler {
       new THREE.Vector2(0.0, 0.94),
     ];
     const torsoGeo = new THREE.LatheGeometry(ponchoPoints, 20);
-    const torsoMesh = new THREE.Mesh(torsoGeo, tunicMat);
-    torsoMesh.castShadow = true;
-    torsoMesh.receiveShadow = true;
-    this.bodyPivot.add(torsoMesh);
+    torsoGeo.translate(0, -0.42, 0);
+    this.torsoMesh = new THREE.Mesh(torsoGeo, tunicMat);
+    this.torsoMesh.position.y = 0.42;
+    this.torsoMesh.castShadow = true;
+    this.torsoMesh.receiveShadow = true;
+    this.bodyPivot.add(this.torsoMesh);
 
     // Poncho golden hem ring
     const ponchoHemGeo = new THREE.TorusGeometry(0.252, 0.02, 10, 24);
@@ -128,11 +146,11 @@ export class SkyTraveler {
     // Warm cream-gold neck scarf (TorusGeometry + trailing scarf tail)
     const collarGeo = new THREE.TorusGeometry(0.168, 0.048, 12, 24);
     collarGeo.rotateX(Math.PI / 2);
-    const collarMesh = new THREE.Mesh(collarGeo, trimMat);
-    collarMesh.position.y = 0.93;
-    collarMesh.scale.set(1.04, 1.0, 1.12);
-    collarMesh.castShadow = true;
-    this.bodyPivot.add(collarMesh);
+    this.collarMesh = new THREE.Mesh(collarGeo, trimMat);
+    this.collarMesh.position.y = 0.93;
+    this.collarMesh.scale.set(1.04, 1.0, 1.12);
+    this.collarMesh.castShadow = true;
+    this.bodyPivot.add(this.collarMesh);
 
     const scarfTailGeo = new THREE.ConeGeometry(0.065, 0.24, 12);
     const scarfTailMesh = new THREE.Mesh(scarfTailGeo, trimMat);
@@ -600,6 +618,49 @@ export class SkyTraveler {
     slot.mesh.visible = true;
   }
 
+  /**
+   * Emits a bright white-gold light ring & dust burst from preallocated pools (zero allocations).
+   */
+  public emitPortalRing(x: number, y: number, z: number): void {
+    let slot: PooledRipple | null = null;
+    for (let i = 0; i < this.ripplePool.length; i += 1) {
+      if (!this.ripplePool[i].active) {
+        slot = this.ripplePool[i];
+        break;
+      }
+    }
+    if (!slot) {
+      slot = this.ripplePool[this.rippleCursor % this.ripplePool.length];
+      this.rippleCursor += 1;
+    }
+
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = 0.55;
+    slot.maxScale = 3.6;
+    slot.baseOpacity = 0.9;
+
+    slot.mesh.position.set(x, y + 0.05, z);
+    slot.mesh.scale.setScalar(0.35);
+    slot.mesh.material.color.set('#FFE89E');
+    slot.mesh.material.opacity = slot.baseOpacity;
+    slot.mesh.visible = true;
+
+    for (let i = 0; i < 6; i += 1) {
+      const angle = (i / 6) * Math.PI * 2;
+      this.emitDustMote(
+        x + Math.cos(angle) * 0.25,
+        y + 0.15,
+        z + Math.sin(angle) * 0.25,
+        Math.cos(angle) * 1.15,
+        1.25 + (i % 2) * 0.35,
+        Math.sin(angle) * 1.15,
+        false,
+        1.15,
+      );
+    }
+  }
+
   public setCapeStarCount(count: number): void {
     const clamped = Math.max(1, Math.min(5, Math.round(count)));
     for (let i = 0; i < this.starPips.length; i += 1) {
@@ -687,8 +748,86 @@ export class SkyTraveler {
     const activeState: TravelerAnimState =
       this.landTimer > 0 && this.state === 'IDLE' ? 'LAND' : this.state;
 
-    // Wing spread 0 -> 1 when gliding
-    const targetWingSpread = isGliding || activeState === 'GLIDE' ? 1 : 0;
+    // Idle Traveler Life tracking (>2s IDLE triggers breathing, look-around, cape sway & stretch)
+    const isDeepIdleReady = activeState === 'IDLE' && !isGliding && horizontalSpeed < 0.15;
+    if (isDeepIdleReady) {
+      this.idleTime += dt;
+    } else {
+      this.idleTime = 0;
+      this.headLookActive = false;
+      this.stretchActive = false;
+    }
+
+    const targetIdleBlend = isDeepIdleReady && this.idleTime > 2.0 ? 1 : 0;
+    this.idleLifeBlend = THREE.MathUtils.damp(this.idleLifeBlend, targetIdleBlend, 5.5, dt);
+
+    if (isDeepIdleReady && this.idleTime > 2.0) {
+      if (!this.headLookActive) {
+        this.headLookTimer -= dt;
+        if (this.headLookTimer <= 0) {
+          this.headLookActive = true;
+          this.headLookElapsed = 0;
+          this.headLookDuration = 2.2 + Math.random() * 0.6;
+          const sign = Math.random() < 0.5 ? -1 : 1;
+          this.headLookTargetYaw = sign * THREE.MathUtils.degToRad(14 + Math.random() * 11);
+        }
+      } else {
+        this.headLookElapsed += dt;
+        const p = Math.min(1, this.headLookElapsed / this.headLookDuration);
+        let ease = 1;
+        if (p < 0.32) {
+          const u = p / 0.32;
+          ease = u * u * (3 - 2 * u);
+        } else if (p > 0.68) {
+          const u = (1 - p) / 0.32;
+          ease = u * u * (3 - 2 * u);
+        }
+        this.headLookCurrentYaw = this.headLookTargetYaw * ease;
+        if (p >= 1) {
+          this.headLookActive = false;
+          this.headLookCurrentYaw = 0;
+          this.headLookTimer = 6 + Math.random() * 4;
+        }
+      }
+
+      if (!this.stretchActive) {
+        this.stretchTimer -= dt;
+        if (this.stretchTimer <= 0) {
+          this.stretchActive = true;
+          this.stretchElapsed = 0;
+        }
+      } else {
+        this.stretchElapsed += dt;
+        const p = Math.min(1, this.stretchElapsed / 0.6);
+        this.stretchAmount = Math.sin(p * Math.PI);
+        if (p >= 1) {
+          this.stretchActive = false;
+          this.stretchAmount = 0;
+          this.stretchTimer = 18 + Math.random() * 4;
+        }
+      }
+    } else {
+      this.headLookCurrentYaw = THREE.MathUtils.damp(this.headLookCurrentYaw, 0, 12, dt);
+      this.stretchAmount = THREE.MathUtils.damp(this.stretchAmount, 0, 14, dt);
+      if (!isDeepIdleReady) {
+        this.headLookTimer = 3.5 + Math.random() * 3.5;
+        this.stretchTimer = 18 + Math.random() * 4;
+      }
+    }
+
+    const breathWave = Math.sin(this.idleTime * ((Math.PI * 2) / 3));
+    const breathOffset = breathWave * 0.015 * this.idleLifeBlend;
+    const stretchLift = this.stretchAmount * this.idleLifeBlend;
+    this.torsoMesh.scale.y = 1 + breathOffset + stretchLift * 0.03;
+    this.collarMesh.position.y = 0.93 + breathOffset * 0.52 + stretchLift * 0.015;
+    this.headGroup.position.y = 1.18 + breathOffset * 0.52 + stretchLift * 0.015;
+    this.headGroup.rotation.y = this.headLookCurrentYaw * this.idleLifeBlend;
+    this.headGroup.rotation.z = -this.headLookCurrentYaw * 0.12 * this.idleLifeBlend;
+    this.headGroup.rotation.x = -stretchLift * 0.14;
+
+    // Wing spread 0 -> 1 when gliding (or soft stretch lift when deep idle)
+    const targetWingSpread =
+      isGliding || activeState === 'GLIDE' ? 1 : stretchLift * 0.34;
     this.wingSpread = THREE.MathUtils.damp(this.wingSpread, targetWingSpread, 7.5, dt);
 
     // Body pose targets
@@ -702,7 +841,12 @@ export class SkyTraveler {
 
     if (activeState === 'IDLE') {
       targetBodyY = Math.sin(elapsed * 2.2) * 0.025;
-      targetCapePitch = 0.14 + Math.sin(elapsed * 1.8) * 0.04;
+      targetBodyPitch = -stretchLift * 0.1;
+      targetCapePitch =
+        0.14 +
+        Math.sin(elapsed * 1.8) * (0.04 + 0.045 * this.idleLifeBlend) +
+        Math.cos(elapsed * 1.15) * 0.025 * this.idleLifeBlend +
+        stretchLift * 0.34;
     } else if (activeState === 'RUN') {
       this.runCycle += dt * Math.max(7.5, horizontalSpeed * 2.1);
       targetBodyY = Math.abs(Math.sin(this.runCycle)) * 0.065;
@@ -787,7 +931,10 @@ export class SkyTraveler {
     const posAttr = this.capeMesh.geometry.attributes.position as THREE.BufferAttribute;
     const arr = posAttr.array as Float32Array;
     const waveFreq = isGliding ? 5.2 : 2.6 + Math.min(4.0, horizontalSpeed * 0.65);
-    const waveAmp = isGliding ? 0.11 : 0.03 + Math.min(0.08, horizontalSpeed * 0.015);
+    const waveAmp =
+      (isGliding ? 0.11 : 0.03 + Math.min(0.08, horizontalSpeed * 0.015)) +
+      0.028 * this.idleLifeBlend;
+    const idleSideSway = 0.032 * this.idleLifeBlend;
 
     for (let i = 0; i < arr.length; i += 3) {
       const bx = this.capeBasePositions[i];
@@ -807,8 +954,12 @@ export class SkyTraveler {
         waveAmp *
         vNorm *
         (0.5 + 0.5 * vNorm);
+      const sideSway =
+        idleSideSway > 0.0005
+          ? Math.sin(elapsed * 1.35 + vNorm * 2.1) * idleSideSway * vNorm
+          : 0;
 
-      arr[i] = bx * spreadScale;
+      arr[i] = bx * spreadScale + sideSway;
       arr[i + 1] = by + wingLiftY;
       arr[i + 2] = bz + wave - this.wingSpread * 0.12 * vNorm;
     }

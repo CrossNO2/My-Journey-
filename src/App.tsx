@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Map as MapIcon, RotateCcw } from 'lucide-react';
+import { Box, Map as MapIcon, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import { DioramaWorld3D } from './diorama3d/DioramaWorld3D';
-import { CompanionModal } from './components/CompanionModal';
+import { CompanionModal, type CompanionTab } from './components/CompanionModal';
 import { Header } from './components/Header';
 import { IslandExplorer } from './components/IslandExplorer';
 import { MilestoneDetailPanel } from './components/MilestoneDetailPanel';
 import { MilestoneFormModal } from './components/MilestoneFormModal';
 import { MobileWorldMap } from './components/MobileWorldMap';
+import { SkyPresetSwitcher } from './components/SkyPresetSwitcher';
 import { TimelineView } from './components/TimelineView';
 import { WorldMap } from './components/WorldMap';
 import { INITIAL_MILESTONES } from './data/initialData';
@@ -14,6 +15,13 @@ import { VI } from './i18n/vi';
 import type { CompanionState, MemoryCapsule } from './types/companion';
 import type { IslandId, Milestone, MilestoneStatus, ViewMode } from './types/journey';
 import { AmbientJournalSynth } from './utils/ambientAudio';
+import {
+  getStoredBackupDismissedMs,
+  getStoredLastBackupMs,
+  recordBackupDismissal,
+  recordBackupTimestamp,
+  shouldShowBackupReminderFromTimestamps,
+} from './utils/backupReminder';
 import { loadCompanionState, saveCompanionState } from './utils/companionStorage';
 import { proceduralSfx } from './utils/proceduralSfx';
 import { isLegacyOrValidMilestone, migrateMilestones } from './utils/migration';
@@ -70,6 +78,11 @@ export default function App() {
   const [selectedMilestoneId, setSelectedMilestoneId] = useState<string | null>(null);
   const [companionState, setCompanionState] = useState<CompanionState>(loadCompanionState);
   const [companionModalOpen, setCompanionModalOpen] = useState(false);
+  const [companionInitialTab, setCompanionInitialTab] = useState<CompanionTab>('load');
+  const [lastBackupAtMs, setLastBackupAtMs] = useState<number | null>(() => getStoredLastBackupMs());
+  const [backupDismissedAtMs, setBackupDismissedAtMs] = useState<number | null>(() =>
+    getStoredBackupDismissedMs(),
+  );
   const [formState, setFormState] = useState<{
     open: boolean;
     editing: Milestone | null;
@@ -188,21 +201,31 @@ export default function App() {
   };
 
   const handleSaveMilestone = (saved: Milestone) => {
+    const normalizedSaved: Milestone =
+      saved.status === 'Completed'
+        ? { ...saved, completedAt: saved.completedAt ?? new Date().toISOString() }
+        : { ...saved, completedAt: undefined };
     setMilestones((prev) => {
-      const exists = prev.some((m) => m.id === saved.id);
+      const exists = prev.some((m) => m.id === normalizedSaved.id);
       if (exists) {
-        return prev.map((m) => (m.id === saved.id ? saved : m));
+        return prev.map((m) => (m.id === normalizedSaved.id ? normalizedSaved : m));
       }
-      return [...prev, saved];
+      return [...prev, normalizedSaved];
     });
     setFormState({ open: false, editing: null });
-    setSelectedMilestoneId(saved.id);
-    showToast(VI.toast.saved(saved.title));
+    setSelectedMilestoneId(normalizedSaved.id);
+    showToast(VI.toast.saved(normalizedSaved.title));
   };
 
   const handleUpdateMilestone = (updated: Milestone) => {
-    setMilestones((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-    showToast(VI.toast.updated(updated.title));
+    const normalizedUpdated: Milestone =
+      updated.status === 'Completed'
+        ? { ...updated, completedAt: updated.completedAt ?? new Date().toISOString() }
+        : { ...updated, completedAt: undefined };
+    setMilestones((prev) =>
+      prev.map((m) => (m.id === normalizedUpdated.id ? normalizedUpdated : m)),
+    );
+    showToast(VI.toast.updated(normalizedUpdated.title));
   };
 
   const handleDeleteMilestone = (milestoneId: string) => {
@@ -229,7 +252,13 @@ export default function App() {
 
   const handleChangeStatus = (milestoneId: string, status: MilestoneStatus) => {
     setMilestones((prev) =>
-      prev.map((m) => (m.id === milestoneId ? { ...m, status } : m)),
+      prev.map((m) => {
+        if (m.id !== milestoneId) return m;
+        if (status === 'Completed') {
+          return { ...m, status, completedAt: m.completedAt ?? new Date().toISOString() };
+        }
+        return { ...m, status, completedAt: undefined };
+      }),
     );
     if (status === 'Completed') {
       proceduralSfx.playMilestoneComplete();
@@ -252,6 +281,9 @@ export default function App() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+    const backupIso = recordBackupTimestamp();
+    const parsedMs = Date.parse(backupIso);
+    setLastBackupAtMs(Number.isNaN(parsedMs) ? Date.now() : parsedMs);
     showToast(VI.toast.exported);
   };
 
@@ -371,6 +403,22 @@ export default function App() {
     );
 
   const isZenActive = zenMode && activeView === 'map' && mapRenderMode === '3d';
+  const showBackupReminder = useMemo(
+    () =>
+      shouldShowBackupReminderFromTimestamps(
+        milestones,
+        companionState,
+        lastBackupAtMs,
+        backupDismissedAtMs,
+      ),
+    [milestones, companionState, lastBackupAtMs, backupDismissedAtMs],
+  );
+
+  const handleDismissBackupReminder = () => {
+    const iso = recordBackupDismissal();
+    const parsedMs = Date.parse(iso);
+    setBackupDismissedAtMs(Number.isNaN(parsedMs) ? Date.now() : parsedMs);
+  };
 
   return (
     <div className="min-h-screen overflow-x-hidden pb-12 text-[#233834]">
@@ -393,7 +441,10 @@ export default function App() {
           }
           onExportJson={handleExportJson}
           onImportJson={handleImportJson}
-          onOpenCompanion={() => setCompanionModalOpen(true)}
+          onOpenCompanion={() => {
+            setCompanionInitialTab('load');
+            setCompanionModalOpen(true);
+          }}
           examMode={companionState.weeklyLoad.examMode}
           musicEnabled={musicEnabled}
           musicMuted={musicMuted}
@@ -403,6 +454,47 @@ export default function App() {
           onVolumeChange={handleVolumeChange}
         />
       </div>
+
+      {/* Compact Non-blocking Mist Green Floating Backup Reminder Toast */}
+      {showBackupReminder && !isZenActive && (
+        <div className="pointer-events-none fixed bottom-24 right-4 left-4 z-40 flex justify-end sm:left-auto sm:bottom-6 sm:right-6">
+          <div
+            role="status"
+            aria-live="polite"
+            className="backup-reminder-toast-enter pointer-events-auto flex w-full max-w-[340px] flex-col gap-2 rounded-2xl border border-[#B8D4C3] bg-[#F6FAF5]/95 px-3.5 py-2.5 text-xs text-[#233834] shadow-[0_12px_28px_rgba(34,27,44,0.14)] backdrop-blur-md"
+          >
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#B8D4C3] bg-[#E3EFE8] text-[#426B62]">
+                <ShieldCheck className="h-3.5 w-3.5" />
+              </span>
+              <p className="min-w-0 flex-1 leading-snug font-medium text-[#233834]">
+                {VI.backupReminder.message}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCompanionInitialTab('evidence');
+                  setCompanionModalOpen(true);
+                }}
+                className="cursor-pointer whitespace-nowrap rounded-lg bg-[#426B62] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#34564E]"
+              >
+                {VI.backupReminder.openBackupBtn}
+              </button>
+              <button
+                type="button"
+                onClick={handleDismissBackupReminder}
+                aria-label={VI.backupReminder.dismissAria}
+                title={VI.backupReminder.dismissLabel}
+                className="cursor-pointer rounded-lg border border-[#B8D4C3] bg-white p-1 text-[#516B64] transition-colors hover:bg-[#EAF2E8] hover:text-[#233834]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Feedback Banner */}
       {toastMessage && (
@@ -439,7 +531,8 @@ export default function App() {
             />
           ) : (
             <div>
-              <div className="mx-auto flex max-w-7xl justify-end px-4 pt-3 sm:px-6 lg:px-8">
+              <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-end gap-2 px-4 pt-3 sm:px-6 lg:px-8">
+                <SkyPresetSwitcher />
                 {modeToggleButton}
               </div>
               {fallback2DContent}
@@ -529,9 +622,17 @@ export default function App() {
       {/* Companion Modal (Giai đoạn 4) */}
       {companionModalOpen && (
         <CompanionModal
+          key={companionInitialTab}
           milestones={milestones}
           companionState={companionState}
+          initialTab={companionInitialTab}
           onChangeCompanionState={setCompanionState}
+          onExportJson={handleExportJson}
+          onImportJson={handleImportJson}
+          onBackupRecorded={(iso) => {
+            const parsedMs = Date.parse(iso);
+            setLastBackupAtMs(Number.isNaN(parsedMs) ? Date.now() : parsedMs);
+          }}
           onClose={() => setCompanionModalOpen(false)}
           onNotify={(msg, tone) => showToast(msg, tone)}
         />

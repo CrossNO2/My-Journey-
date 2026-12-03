@@ -1571,7 +1571,7 @@ export function buildDioramaWorld(
       hitMesh,
       interactRadius: 2.25,
       setGlow: (intensity: number) => {
-        const clamped = THREE.MathUtils.clamp(intensity, 0, 1);
+        const clamped = THREE.MathUtils.clamp(intensity, 0, 2.2);
         vortexMat.uniforms.uGlow.value = clamped;
         keystoneMat.emissiveIntensity = 0.55 + clamped * 0.95;
       },

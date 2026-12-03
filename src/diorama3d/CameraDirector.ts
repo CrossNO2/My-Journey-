@@ -1,7 +1,18 @@
 import * as THREE from 'three';
 import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-export type CameraMode = 'OVERVIEW' | 'FLY_TO_ISLAND' | 'THIRD_PERSON_FOLLOW';
+export type CameraMode =
+  | 'OVERVIEW'
+  | 'FLY_TO_ISLAND'
+  | 'THIRD_PERSON_FOLLOW'
+  | 'TIME_LAPSE';
+
+export interface TimeLapseStop {
+  id: string;
+  targetPos: THREE.Vector3;
+  facingYaw: number;
+  distance?: number;
+}
 
 export const WORLD_OVERVIEW_POS_DESKTOP = new THREE.Vector3(0, 31, 46);
 export const WORLD_OVERVIEW_TARGET = new THREE.Vector3(0, 1.4, -1);
@@ -59,6 +70,7 @@ const MAX_DIST = 14.0;
 export interface CameraUpdateContext {
   travelerPos: THREE.Vector3;
   travelerVel: THREE.Vector3;
+  travelerYaw?: number;
   isGliding: boolean;
   detailOpen: boolean;
   isMobile: boolean;
@@ -96,6 +108,18 @@ export class CameraDirector {
   private lastPointerY = 0;
   private viewOffsetApplied = false;
 
+  // TIME_LAPSE tour state
+  private timeLapseStops: TimeLapseStop[] = [];
+  private timeLapseIndex = 0;
+  private timeLapsePhase: 'FLY' | 'HOLD' = 'FLY';
+  private timeLapseElapsed = 0;
+  private timeLapsePrevMode: CameraMode = 'OVERVIEW';
+  private timeLapseSavedOrbitYaw = 0;
+  private timeLapseSavedOrbitPitch = THREE.MathUtils.degToRad(24);
+  private timeLapseSavedOrbitDist = 9.5;
+  private timeLapseOnStopChange?: (index: number) => void;
+  private timeLapseOnComplete?: () => void;
+
   constructor(
     camera: THREE.PerspectiveCamera,
     controls: OrbitControls,
@@ -118,7 +142,7 @@ export class CameraDirector {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
-    if (this.mode === 'OVERVIEW') return;
+    if (this.mode === 'OVERVIEW' || this.mode === 'TIME_LAPSE') return;
     if (this.activeOrbitPointerId !== null) return;
 
     // On touch devices, reserve left half for virtual joystick; orbit with right-half swipe
@@ -135,7 +159,7 @@ export class CameraDirector {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
-    if (this.mode === 'OVERVIEW') return;
+    if (this.mode === 'OVERVIEW' || this.mode === 'TIME_LAPSE') return;
     if (e.pointerId !== this.activeOrbitPointerId) return;
 
     const dx = e.clientX - this.lastPointerX;
@@ -159,7 +183,7 @@ export class CameraDirector {
   };
 
   private handleWheel = (e: WheelEvent): void => {
-    if (this.mode === 'OVERVIEW') return;
+    if (this.mode === 'OVERVIEW' || this.mode === 'TIME_LAPSE') return;
     e.preventDefault();
     this.orbitDistance = THREE.MathUtils.clamp(
       this.orbitDistance + e.deltaY * 0.006,
@@ -226,6 +250,69 @@ export class CameraDirector {
     }
   }
 
+  public startTimeLapse(
+    stops: TimeLapseStop[],
+    onStopChange: (index: number) => void,
+    onComplete: () => void,
+  ): boolean {
+    if (stops.length === 0) return false;
+
+    if (this.mode !== 'TIME_LAPSE') {
+      this.timeLapsePrevMode =
+        this.mode === 'FLY_TO_ISLAND' ? 'THIRD_PERSON_FOLLOW' : this.mode;
+      this.timeLapseSavedOrbitYaw = this.orbitYaw;
+      this.timeLapseSavedOrbitPitch = this.orbitPitch;
+      this.timeLapseSavedOrbitDist = this.orbitDistance;
+    }
+
+    if (this.timeLapsePrevMode === 'OVERVIEW') {
+      this.lookTarget.copy(this.controls.target);
+    }
+
+    this.mode = 'TIME_LAPSE';
+    this.overviewFly.active = false;
+    this.controls.enabled = false;
+    this.activeOrbitPointerId = null;
+    this.clearViewOffsetIfNeeded();
+
+    this.timeLapseStops = stops;
+    this.timeLapseIndex = 0;
+    this.timeLapsePhase = 'FLY';
+    this.timeLapseElapsed = 0;
+    this.timeLapseOnStopChange = onStopChange;
+    this.timeLapseOnComplete = onComplete;
+
+    this.orbitYaw = stops[0].facingYaw + 0.32;
+    this.orbitPitch = THREE.MathUtils.degToRad(22);
+    this.orbitDistance = stops[0].distance ?? 6.8;
+
+    onStopChange(0);
+    return true;
+  }
+
+  public exitTimeLapse(restore?: {
+    travelerPos?: THREE.Vector3;
+    travelerYaw?: number;
+    aspect?: number;
+  }): void {
+    if (this.mode !== 'TIME_LAPSE') return;
+
+    const prevMode = this.timeLapsePrevMode;
+    this.orbitYaw = this.timeLapseSavedOrbitYaw;
+    this.orbitPitch = this.timeLapseSavedOrbitPitch;
+    this.orbitDistance = this.timeLapseSavedOrbitDist;
+
+    this.timeLapseStops = [];
+    this.timeLapseOnStopChange = undefined;
+    this.timeLapseOnComplete = undefined;
+
+    if (prevMode === 'THIRD_PERSON_FOLLOW' && restore?.travelerPos) {
+      this.enterIsland(restore.travelerPos, restore.travelerYaw ?? 0, false);
+    } else {
+      this.enterOverview(restore?.aspect ?? this.camera.aspect, false);
+    }
+  }
+
   private computeDesiredFollowPos(
     target: THREE.Vector3,
     dist: number,
@@ -253,14 +340,21 @@ export class CameraDirector {
 
     // 1. Dynamic FOV (boost +4 deg while gliding in Island Mode)
     const targetFov =
-      this.mode !== 'OVERVIEW' && ctx.isGliding ? ctx.baseFov + 4 : ctx.baseFov;
+      this.mode !== 'OVERVIEW' && this.mode !== 'TIME_LAPSE' && ctx.isGliding
+        ? ctx.baseFov + 4
+        : ctx.baseFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.02) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5.5, dt);
       this.camera.updateProjectionMatrix();
     }
 
     // 2. Mobile bottom-sheet view offset so traveler remains visible above sheet
-    if (this.mode !== 'OVERVIEW' && ctx.detailOpen && ctx.isMobile) {
+    if (
+      this.mode !== 'OVERVIEW' &&
+      this.mode !== 'TIME_LAPSE' &&
+      ctx.detailOpen &&
+      ctx.isMobile
+    ) {
       const w = Math.max(1, Math.round(ctx.viewportWidth));
       const h = Math.max(1, Math.round(ctx.viewportHeight));
       const yOffset = Math.round(h * 0.16);
@@ -284,6 +378,84 @@ export class CameraDirector {
         }
       }
       this.controls.update();
+      return;
+    }
+
+    if (this.mode === 'TIME_LAPSE') {
+      const stop = this.timeLapseStops[this.timeLapseIndex];
+      if (!stop) {
+        const done = this.timeLapseOnComplete;
+        this.exitTimeLapse({
+          travelerPos: ctx.travelerPos,
+          travelerYaw: ctx.travelerYaw,
+          aspect: ctx.viewportWidth / Math.max(1, ctx.viewportHeight),
+        });
+        done?.();
+        return;
+      }
+
+      this.timeLapseElapsed += dt;
+      // Gentle slow orbit drift around structure
+      this.orbitYaw += dt * 0.24;
+
+      this.desiredLookTarget.set(
+        stop.targetPos.x,
+        stop.targetPos.y + 1.15,
+        stop.targetPos.z,
+      );
+      this.lookTarget.x = THREE.MathUtils.damp(
+        this.lookTarget.x,
+        this.desiredLookTarget.x,
+        4.2,
+        dt,
+      );
+      this.lookTarget.y = THREE.MathUtils.damp(
+        this.lookTarget.y,
+        this.desiredLookTarget.y,
+        4.2,
+        dt,
+      );
+      this.lookTarget.z = THREE.MathUtils.damp(
+        this.lookTarget.z,
+        this.desiredLookTarget.z,
+        4.2,
+        dt,
+      );
+
+      const stopDist = (stop.distance ?? 6.8) + (ctx.isMobile ? 1.4 : 0);
+      this.orbitDistance = THREE.MathUtils.damp(this.orbitDistance, stopDist, 4.5, dt);
+      this.computeDesiredFollowPos(this.lookTarget, this.orbitDistance, this.desiredCamPos);
+
+      const flyAlpha = 1 - Math.exp(-(this.timeLapsePhase === 'FLY' ? 4.0 : 5.5) * dt);
+      this.camera.position.lerp(this.desiredCamPos, flyAlpha);
+      this.camera.lookAt(this.lookTarget);
+
+      if (this.timeLapsePhase === 'FLY') {
+        if (
+          (this.camera.position.distanceTo(this.desiredCamPos) < 0.85 &&
+            this.timeLapseElapsed >= 0.7) ||
+          this.timeLapseElapsed >= 1.25
+        ) {
+          this.timeLapsePhase = 'HOLD';
+          this.timeLapseElapsed = 0;
+        }
+      } else if (this.timeLapseElapsed >= 2.5) {
+        const nextIdx = this.timeLapseIndex + 1;
+        if (nextIdx >= this.timeLapseStops.length) {
+          const done = this.timeLapseOnComplete;
+          this.exitTimeLapse({
+            travelerPos: ctx.travelerPos,
+            aspect: ctx.viewportWidth / Math.max(1, ctx.viewportHeight),
+          });
+          done?.();
+          return;
+        }
+        this.timeLapseIndex = nextIdx;
+        this.timeLapsePhase = 'FLY';
+        this.timeLapseElapsed = 0;
+        this.orbitYaw = this.timeLapseStops[nextIdx].facingYaw + 0.32;
+        this.timeLapseOnStopChange?.(nextIdx);
+      }
       return;
     }
 
@@ -327,13 +499,13 @@ export class CameraDirector {
 
     if (this.mode === 'FLY_TO_ISLAND') {
       this.flyElapsed += dt;
-      const flyAlpha = 1 - Math.exp(-5.2 * dt);
+      const flyAlpha = 1 - Math.exp(-5.8 * dt);
       this.camera.position.lerp(this.desiredCamPos, flyAlpha);
       this.camera.lookAt(this.lookTarget);
 
       if (
         this.camera.position.distanceTo(this.desiredCamPos) < 0.45 ||
-        this.flyElapsed > 1.35
+        this.flyElapsed > 1.15
       ) {
         this.mode = 'THIRD_PERSON_FOLLOW';
       }

@@ -68,7 +68,17 @@ export function LeafyTreeSvg({
   );
 }
 
-export function PtitArchwaySvg({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
+export function PtitArchwaySvg({
+  x,
+  y,
+  scale = 1,
+  isNight = false,
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isNight?: boolean;
+}) {
   return (
     <g transform={`translate(${x}, ${y}) scale(${scale})`}>
       {/* Directional cast shadow */}
@@ -89,13 +99,29 @@ export function PtitArchwaySvg({ x, y, scale = 1 }: { x: number; y: number; scal
       <polygon points="-1,-23.5 4.5,-25.5 15,-15.5 10,-13" fill="#35584F" stroke="#2D4A42" strokeWidth="1" strokeLinejoin="round" />
       {/* Archway tunnel */}
       <path d="M -5 12 V 3 a 4.2 4.2 0 0 1 8.4 0 V 12 Z" fill="#2E4F47" />
-      <rect x="-7.8" y="-9" width="3" height="3.2" rx="0.5" fill="#FFFFFF" stroke="#426B62" strokeWidth="0.6" />
-      <rect x="2.8" y="-9" width="3" height="3.2" rx="0.5" fill="#FFFFFF" stroke="#426B62" strokeWidth="0.6" />
+      <rect x="-7.8" y="-9" width="3" height="3.2" rx="0.5" fill={isNight ? '#FFE598' : '#FFFFFF'} stroke="#426B62" strokeWidth="0.6" />
+      <rect x="2.8" y="-9" width="3" height="3.2" rx="0.5" fill={isNight ? '#FFE598' : '#FFFFFF'} stroke="#426B62" strokeWidth="0.6" />
+      {/* Warmer night lantern/window glow */}
+      <g className="living-map-tint" style={{ opacity: isNight ? 1 : 0 }} pointerEvents="none">
+        <circle cx="-6.3" cy="-7.4" r="5" fill="#FFE28A" opacity="0.34" />
+        <circle cx="4.3" cy="-7.4" r="5" fill="#FFE28A" opacity="0.34" />
+        <circle cx="-0.8" cy="6" r="7" fill="#FFD87D" opacity="0.28" />
+      </g>
     </g>
   );
 }
 
-export function UniversityLibrarySvg({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
+export function UniversityLibrarySvg({
+  x,
+  y,
+  scale = 1,
+  isNight = false,
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isNight?: boolean;
+}) {
   return (
     <g transform={`translate(${x}, ${y}) scale(${scale})`}>
       {/* Cast shadow */}
@@ -113,14 +139,41 @@ export function UniversityLibrarySvg({ x, y, scale = 1 }: { x: number; y: number
       <polygon points="-11,-12 -1,-21 9,-12" fill="#426B62" stroke="#2D4A42" strokeWidth="1" strokeLinejoin="round" />
       <polygon points="-1,-21 4,-23 14,-14.5 9,-12" fill="#31524A" stroke="#2D4A42" strokeWidth="0.9" strokeLinejoin="round" />
       {[-18, -13.5, 11.5, 16].map((wx) => (
-        <rect key={wx} x={wx - 1.5} y="1" width="3" height="6.5" rx="1.3" fill="#B8D4C3" stroke="#426B62" strokeWidth="0.7" />
+        <rect
+          key={wx}
+          x={wx - 1.5}
+          y="1"
+          width="3"
+          height="6.5"
+          rx="1.3"
+          fill={isNight ? '#FFE394' : '#B8D4C3'}
+          stroke="#426B62"
+          strokeWidth="0.7"
+        />
       ))}
       <path d="M -4 14 V 6 a 3.2 3.2 0 0 1 6.4 0 V 14 Z" fill="#2E4F47" />
+      {/* Warmer night window glows */}
+      <g className="living-map-tint" style={{ opacity: isNight ? 1 : 0 }} pointerEvents="none">
+        {[-18, -13.5, 11.5, 16].map((wx) => (
+          <circle key={wx} cx={wx} cy="4.2" r="5.5" fill="#FFE28A" opacity="0.32" />
+        ))}
+        <circle cx="-1" cy="9" r="6.5" fill="#FFD87D" opacity="0.24" />
+      </g>
     </g>
   );
 }
 
-export function StudyCabinSvg({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
+export function StudyCabinSvg({
+  x,
+  y,
+  scale = 1,
+  isNight = false,
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isNight?: boolean;
+}) {
   return (
     <g transform={`translate(${x}, ${y}) scale(${scale})`}>
       <ellipse cx="4" cy="13.5" rx="19" ry="4.5" fill="#233834" opacity="0.18" />
@@ -134,13 +187,27 @@ export function StudyCabinSvg({ x, y, scale = 1 }: { x: number; y: number; scale
       <polygon points="-15,-2.5 -1.5,-13.5 11,-2.5" fill="#639285" stroke="#35584F" strokeWidth="1.15" strokeLinejoin="round" />
       <polygon points="-1.5,-13.5 4.5,-16 17,-5.5 11,-2.5" fill="#466E63" stroke="#35584F" strokeWidth="1.05" strokeLinejoin="round" />
       <rect x="-3.5" y="4" width="4.8" height="8" rx="0.8" fill="#35584F" />
-      <rect x="-9.5" y="1" width="3.8" height="4" rx="0.6" fill="#F4E3B2" stroke="#426B62" strokeWidth="0.8" />
-      <rect x="3" y="1" width="3.8" height="4" rx="0.6" fill="#F4E3B2" stroke="#426B62" strokeWidth="0.8" />
+      <rect x="-9.5" y="1" width="3.8" height="4" rx="0.6" fill={isNight ? '#FFE48C' : '#F4E3B2'} stroke="#426B62" strokeWidth="0.8" />
+      <rect x="3" y="1" width="3.8" height="4" rx="0.6" fill={isNight ? '#FFE48C' : '#F4E3B2'} stroke="#426B62" strokeWidth="0.8" />
+      <g className="living-map-tint" style={{ opacity: isNight ? 1 : 0 }} pointerEvents="none">
+        <circle cx="-7.6" cy="3" r="6" fill="#FFE28A" opacity="0.38" />
+        <circle cx="4.9" cy="3" r="6" fill="#FFE28A" opacity="0.38" />
+      </g>
     </g>
   );
 }
 
-export function CodingPavilionSvg({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
+export function CodingPavilionSvg({
+  x,
+  y,
+  scale = 1,
+  isNight = false,
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isNight?: boolean;
+}) {
   return (
     <g transform={`translate(${x}, ${y}) scale(${scale})`}>
       <ellipse cx="5" cy="15.5" rx="28" ry="5.5" fill="#233834" opacity="0.18" />
@@ -148,7 +215,7 @@ export function CodingPavilionSvg({ x, y, scale = 1 }: { x: number; y: number; s
       <polygon points="16,-4 23,-8 23,9 16,13" fill="#C4DBD0" stroke="#426B62" strokeWidth="1.1" strokeLinejoin="round" />
       <polygon points="-24,-4 -2,-18 18,-4" fill="#629184" stroke="#35584F" strokeWidth="1.15" strokeLinejoin="round" />
       <polygon points="-2,-18 5,-21 25,-7.5 18,-4" fill="#466F64" stroke="#35584F" strokeWidth="1.1" strokeLinejoin="round" />
-      <rect x="-13" y="0" width="22" height="10" rx="1.2" fill="#EAF2E8" stroke="#729F91" strokeWidth="0.9" />
+      <rect x="-13" y="0" width="22" height="10" rx="1.2" fill={isNight ? '#FFE9A8' : '#EAF2E8'} stroke="#729F91" strokeWidth="0.9" />
       <path
         d="M -7 3 L -10 5 L -7 7 M 3 3 L 6 5 L 3 7 M -3 8 L -1 2"
         fill="none"
@@ -157,11 +224,24 @@ export function CodingPavilionSvg({ x, y, scale = 1 }: { x: number; y: number; s
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+      <g className="living-map-tint" style={{ opacity: isNight ? 1 : 0 }} pointerEvents="none">
+        <ellipse cx="-2" cy="5" rx="14" ry="8" fill="#FFE28A" opacity="0.32" />
+      </g>
     </g>
   );
 }
 
-export function EngineeringHallSvg({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
+export function EngineeringHallSvg({
+  x,
+  y,
+  scale = 1,
+  isNight = false,
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isNight?: boolean;
+}) {
   return (
     <g transform={`translate(${x}, ${y}) scale(${scale})`}>
       <ellipse cx="6" cy="16.5" rx="30" ry="6" fill="#233834" opacity="0.18" />
@@ -169,10 +249,15 @@ export function EngineeringHallSvg({ x, y, scale = 1 }: { x: number; y: number; 
       <polygon points="18,-5 25,-9 25,10 18,14" fill="#C4DBD0" stroke="#426B62" strokeWidth="1.1" strokeLinejoin="round" />
       <polygon points="-25,-5 -2,-17 20,-5" fill="#4E7B70" stroke="#35584F" strokeWidth="1.15" strokeLinejoin="round" />
       <polygon points="-2,-17 5,-20 27,-8.5 20,-5" fill="#375B52" stroke="#2D4A42" strokeWidth="1.05" strokeLinejoin="round" />
-      <rect x="-16.5" y="-1" width="5.5" height="15" rx="1" fill="#E3EFE8" stroke="#729F91" strokeWidth="0.9" />
-      <rect x="7" y="-1" width="5.5" height="15" rx="1" fill="#E3EFE8" stroke="#729F91" strokeWidth="0.9" />
+      <rect x="-16.5" y="-1" width="5.5" height="15" rx="1" fill={isNight ? '#FFE498' : '#E3EFE8'} stroke="#729F91" strokeWidth="0.9" />
+      <rect x="7" y="-1" width="5.5" height="15" rx="1" fill={isNight ? '#FFE498' : '#E3EFE8'} stroke="#729F91" strokeWidth="0.9" />
       <rect x="-7" y="3" width="10" height="11" rx="1" fill="#35584F" />
-      <circle cx="-2" cy="-10" r="2.6" fill="#F4E3B2" stroke="#35584F" strokeWidth="0.8" />
+      <circle cx="-2" cy="-10" r="2.6" fill={isNight ? '#FFE598' : '#F4E3B2'} stroke="#35584F" strokeWidth="0.8" />
+      <g className="living-map-tint" style={{ opacity: isNight ? 1 : 0 }} pointerEvents="none">
+        <circle cx="-13.8" cy="6.5" r="7" fill="#FFE28A" opacity="0.32" />
+        <circle cx="9.8" cy="6.5" r="7" fill="#FFE28A" opacity="0.32" />
+        <circle cx="-2" cy="-10" r="6" fill="#FFE598" opacity="0.38" />
+      </g>
     </g>
   );
 }
@@ -231,21 +316,35 @@ export function StoneArenaSvg({ x, y, scale = 1 }: { x: number; y: number; scale
   );
 }
 
-export function PrepCampSvg({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
+export function PrepCampSvg({
+  x,
+  y,
+  scale = 1,
+  isNight = false,
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isNight?: boolean;
+}) {
   return (
     <g transform={`translate(${x}, ${y}) scale(${scale})`}>
       <ellipse cx="2" cy="5.5" rx="28" ry="12.5" fill="#213D35" opacity="0.45" />
       <ellipse cx="0" cy="4" rx="26" ry="11.5" fill="#4E7A6D" stroke="#8EB8A6" strokeWidth="0.95" opacity="0.9" />
-      <circle cx="-11" cy="-2" r="10" fill="#F5E1A4" opacity="0.28" />
+      <circle cx="-11" cy="-2" r={isNight ? 14 : 10} fill="#F5E1A4" opacity={isNight ? 0.45 : 0.28} className="living-map-tint" />
       {/* 3D Isometric Tent: sunlit left slope + shaded right slope */}
       <polygon points="-2,4 10,-15 15,4" fill="#F3EDE0" stroke="#35584F" strokeWidth="1.15" strokeLinejoin="round" />
       <polygon points="10,-15 24,4 15,4" fill="#B9C7BC" stroke="#35584F" strokeWidth="1.1" strokeLinejoin="round" />
-      <polygon points="6,-4 10,4 2,4" fill="#2D4A42" />
+      <polygon points="6,-4 10,4 2,4" fill={isNight ? '#FFD87D' : '#2D4A42'} />
       {/* Lantern post */}
       <line x1="-14" y1="5" x2="-14" y2="-9" stroke="#2D4A42" strokeWidth="1.5" strokeLinecap="round" />
       <line x1="-14" y1="-9" x2="-9" y2="-9" stroke="#2D4A42" strokeWidth="1.3" strokeLinecap="round" />
-      <circle cx="-9" cy="-6" r="2.6" fill="#F4D58D" stroke="#426B62" strokeWidth="0.8" />
-      <circle cx="-2" cy="7" r="2" fill="#E8C27A" />
+      <circle cx="-9" cy="-6" r="2.6" fill={isNight ? '#FFE99E' : '#F4D58D'} stroke="#426B62" strokeWidth="0.8" />
+      <circle cx="-2" cy="7" r="2" fill={isNight ? '#FFE48C' : '#E8C27A'} />
+      <g className="living-map-tint" style={{ opacity: isNight ? 1 : 0 }} pointerEvents="none">
+        <circle cx="-9" cy="-6" r="8" fill="#FFE28A" opacity="0.46" />
+        <circle cx="-2" cy="7" r="7" fill="#FFCE73" opacity="0.4" />
+      </g>
     </g>
   );
 }
@@ -389,7 +488,17 @@ export function DevOpsRidgeSvg({ x, y, scale = 1 }: { x: number; y: number; scal
   );
 }
 
-export function AiResearchTowerSvg({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
+export function AiResearchTowerSvg({
+  x,
+  y,
+  scale = 1,
+  isNight = false,
+}: {
+  x: number;
+  y: number;
+  scale?: number;
+  isNight?: boolean;
+}) {
   return (
     <g transform={`translate(${x}, ${y}) scale(${scale})`}>
       {/* Contact shadow */}
@@ -401,11 +510,16 @@ export function AiResearchTowerSvg({ x, y, scale = 1 }: { x: number; y: number; 
       <rect x="-12" y="-13" width="21" height="10" rx="1.4" fill="#E5F0EE" stroke="#35584F" strokeWidth="1.1" />
       <polygon points="9,-13 14,-16 14,-6 9,-3" fill="#B5CEC4" stroke="#35584F" strokeWidth="1" strokeLinejoin="round" />
       {/* Calm sage/teal data panels */}
-      <rect x="-14" y="1" width="8.5" height="4.5" rx="0.8" fill="#729F91" />
-      <rect x="-3" y="1" width="8.5" height="4.5" rx="0.8" fill="#729F91" />
+      <rect x="-14" y="1" width="8.5" height="4.5" rx="0.8" fill={isNight ? '#FFE598' : '#729F91'} />
+      <rect x="-3" y="1" width="8.5" height="4.5" rx="0.8" fill={isNight ? '#FFE598' : '#729F91'} />
       <rect x="7" y="1" width="4.5" height="10" rx="0.8" fill="#426B62" />
       <line x1="11.5" y1="-14" x2="11.5" y2="-26" stroke="#35584F" strokeWidth="1.35" strokeLinecap="round" />
-      <circle cx="11.5" cy="-27" r="2.4" fill="#729F91" />
+      <circle cx="11.5" cy="-27" r="2.4" fill={isNight ? '#FFE89E' : '#729F91'} />
+      <g className="living-map-tint" style={{ opacity: isNight ? 1 : 0 }} pointerEvents="none">
+        <circle cx="-9.8" cy="3.2" r="6" fill="#FFE28A" opacity="0.34" />
+        <circle cx="1.2" cy="3.2" r="6" fill="#FFE28A" opacity="0.34" />
+        <circle cx="11.5" cy="-27" r="6.5" fill="#FFE89E" opacity="0.46" />
+      </g>
       {/* Calm luminous data-pipeline conduits (NO neon cyberpunk) */}
       <g
         stroke="#729F91"
@@ -519,6 +633,7 @@ interface IslandLandmarksProps {
   landmarkAnchors: Record<string, Point2D>;
   arenaSeasons?: ArenaSeasonMarker[];
   isMobile?: boolean;
+  isNight?: boolean;
 }
 
 export function IslandLandmarks({
@@ -527,6 +642,7 @@ export function IslandLandmarks({
   landmarkAnchors,
   arenaSeasons = [],
   isMobile = false,
+  isNight = false,
 }: IslandLandmarksProps) {
   const { width, height } = viewBox;
 
@@ -544,10 +660,10 @@ export function IslandLandmarks({
           <path d={`M 0 80 Q 120 48 240 82 T ${width} 68 L ${width} ${height} L 0 ${height} Z`} fill="#DCEAD9" opacity="0.85" />
           <path d={`M 0 82 Q 120 50 240 84 T ${width} 70`} fill="none" stroke="#8B7B6B" strokeWidth="2.4" opacity="0.35" />
           <path d={`M 0 ${height * 0.48} Q 150 ${height * 0.42} ${width} ${height * 0.5} L ${width} ${height} L 0 ${height} Z`} fill="#CFE3CE" opacity="0.7" />
-          <PtitArchwaySvg x={archway.x} y={archway.y} scale={0.86} />
-          <CodingPavilionSvg x={codingPavilion.x} y={codingPavilion.y} scale={0.82} />
-          <UniversityLibrarySvg x={library.x} y={library.y} scale={0.78} />
-          <EngineeringHallSvg x={engineeringHall.x} y={engineeringHall.y} scale={0.82} />
+          <PtitArchwaySvg x={archway.x} y={archway.y} scale={0.86} isNight={isNight} />
+          <CodingPavilionSvg x={codingPavilion.x} y={codingPavilion.y} scale={0.82} isNight={isNight} />
+          <UniversityLibrarySvg x={library.x} y={library.y} scale={0.78} isNight={isNight} />
+          <EngineeringHallSvg x={engineeringHall.x} y={engineeringHall.y} scale={0.82} isNight={isNight} />
           <PineTreeSvg x={344} y={height - 110} scale={0.82} />
           <LeafyTreeSvg x={352} y={height - 72} scale={0.78} />
         </g>
@@ -592,11 +708,11 @@ export function IslandLandmarks({
           opacity="0.58"
         />
 
-        <PtitArchwaySvg x={archway.x} y={archway.y} scale={1.06} />
-        <CodingPavilionSvg x={codingPavilion.x} y={codingPavilion.y} scale={1.04} />
-        <UniversityLibrarySvg x={library.x} y={library.y} scale={1.04} />
-        <EngineeringHallSvg x={engineeringHall.x} y={engineeringHall.y} scale={1.04} />
-        <StudyCabinSvg x={445} y={535} scale={0.86} />
+        <PtitArchwaySvg x={archway.x} y={archway.y} scale={1.06} isNight={isNight} />
+        <CodingPavilionSvg x={codingPavilion.x} y={codingPavilion.y} scale={1.04} isNight={isNight} />
+        <UniversityLibrarySvg x={library.x} y={library.y} scale={1.04} isNight={isNight} />
+        <EngineeringHallSvg x={engineeringHall.x} y={engineeringHall.y} scale={1.04} isNight={isNight} />
+        <StudyCabinSvg x={445} y={535} scale={0.86} isNight={isNight} />
 
         {/* Framing trees with cast shadows */}
         <LeafyTreeSvg x={44} y={375} scale={0.84} />
@@ -623,7 +739,7 @@ export function IslandLandmarks({
           <PrimordialTreeSvg x={346} y={height * 0.45} scale={0.78} flip />
           <PrimordialTreeSvg x={34} y={height * 0.72} scale={0.75} />
           <PrimordialTreeSvg x={352} y={height - 86} scale={0.82} flip />
-          <PrepCampSvg x={camp.x} y={camp.y} scale={0.85} />
+          <PrepCampSvg x={camp.x} y={camp.y} scale={0.85} isNight={isNight} />
           <StoneArenaSvg x={arena.x} y={arena.y} scale={1.15} />
         </g>
       );
@@ -734,7 +850,7 @@ export function IslandLandmarks({
         <PrimordialTreeSvg x={965} y={562} scale={0.9} flip />
         <PrimordialTreeSvg x={1135} y={542} scale={0.96} />
 
-        <PrepCampSvg x={camp.x} y={camp.y} scale={1.12} />
+        <PrepCampSvg x={camp.x} y={camp.y} scale={1.12} isNight={isNight} />
         <StoneArenaSvg x={arena.x} y={arena.y} scale={1.38} />
       </g>
     );
@@ -819,8 +935,8 @@ export function IslandLandmarks({
           className="diorama-conduit-pulse"
         />
         <GpuComputePadSvg x={computePad.x} y={computePad.y} scale={0.78} />
-        <AiResearchTowerSvg x={lab.x} y={lab.y} scale={0.82} />
-        <GraduationBeaconSvg x={graduation.x} y={graduation.y} scale={0.95} />
+        <AiResearchTowerSvg x={lab.x} y={lab.y} scale={0.82} isNight={isNight} />
+        <GraduationBeaconSvg x={graduation.x} y={graduation.y} scale={0.95} completed={isNight} />
       </g>
     );
   }
@@ -872,8 +988,8 @@ export function IslandLandmarks({
       />
 
       <GpuComputePadSvg x={computePad.x} y={computePad.y} scale={1.05} />
-      <AiResearchTowerSvg x={lab.x} y={lab.y} scale={1.18} />
-      <GraduationBeaconSvg x={graduation.x} y={graduation.y} scale={1.25} />
+      <AiResearchTowerSvg x={lab.x} y={lab.y} scale={1.18} isNight={isNight} />
+      <GraduationBeaconSvg x={graduation.x} y={graduation.y} scale={1.25} completed={isNight} />
     </g>
   );
 }

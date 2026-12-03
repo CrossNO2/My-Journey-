@@ -197,6 +197,7 @@ export function isLegacyOrValidMilestone(candidate: unknown): candidate is Miles
   if (!CAREER_PHASES.includes(item.phase as CareerPhase)) return false;
   if (!MILESTONE_PRIORITIES.includes(item.priority as MilestonePriority)) return false;
   if (!MILESTONE_STATUSES.includes(item.status as MilestoneStatus)) return false;
+  if (item.completedAt !== undefined && typeof item.completedAt !== 'string') return false;
 
   if (item.islandId !== undefined && !ISLAND_IDS.includes(item.islandId as IslandId)) {
     return false;
@@ -300,6 +301,7 @@ function normalizeSingleMilestone(raw: Milestone): Milestone {
     islandId,
     subRegion,
     land: islandIdToJourneyLand(islandId),
+    completedAt: typeof raw.completedAt === 'string' && raw.completedAt.trim() ? raw.completedAt.trim() : undefined,
     checklist: Array.isArray(raw.checklist) ? raw.checklist : [],
   };
 }

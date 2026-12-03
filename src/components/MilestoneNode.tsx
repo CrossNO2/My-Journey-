@@ -9,6 +9,7 @@ interface MilestoneNodeProps {
   layout: IslandTrailNodeLayout;
   archetype?: StructureArchetype;
   isArena?: boolean;
+  isNight?: boolean;
   isHovered: boolean;
   showLabel?: boolean;
   isMobile?: boolean;
@@ -21,6 +22,7 @@ export function MilestoneNode({
   layout,
   archetype,
   isArena = false,
+  isNight = false,
   isHovered,
   showLabel = true,
   isMobile = false,
@@ -127,6 +129,18 @@ export function MilestoneNode({
           strokeWidth="1.2"
           strokeDasharray="3 2.5"
           opacity="0.65"
+        />
+      )}
+
+      {/* Warmer lantern glow at night on active & completed milestones */}
+      {(isCompleted || isInProgress) && (
+        <circle
+          cx={nodePos.x}
+          cy={nodePos.y}
+          r={nodeRadius + (isMajor ? 10 : 7.5)}
+          fill="#FFE28A"
+          className="living-map-tint"
+          style={{ opacity: isNight ? 0.34 : 0 }}
         />
       )}
 
