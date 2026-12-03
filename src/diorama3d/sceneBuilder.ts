@@ -5,16 +5,18 @@ import {
   type MilestoneSpatialAnchor,
 } from '../data/structureRegistry';
 import { computeWorldTravelerState } from '../data/worldGeometry';
-import { resolveGroundHeight } from '../data/worldTopology';
+import { ISLAND_TOPOLOGY, resolveGroundHeight } from '../data/worldTopology';
 import type { IslandId, Milestone } from '../types/journey';
 import { DIORAMA_PALETTE } from './palette';
 import {
   applyFresnelRimLight,
   createLightMotesMaterial,
   createLightPillarMaterial,
+  createPortalVortexMaterial,
   createSkyDomeMaterial,
   createSunbeamMaterial,
   createWaterMaterial,
+  createWindGrassMaterial,
   type RimLightUniforms,
 } from './shaders';
 import {
@@ -57,11 +59,24 @@ export interface SteppingStoneGroup {
   positions: THREE.Vector3[];
 }
 
+export interface TeleportPortal {
+  id: string;
+  fromIsland: IslandId;
+  toIsland: IslandId;
+  worldPos: THREE.Vector3;
+  frontPos: THREE.Vector3;
+  labelPos: THREE.Vector3;
+  hitMesh: THREE.Mesh;
+  interactRadius: number;
+  setGlow: (intensity: number) => void;
+}
+
 export interface DioramaWorldHandle {
   islandGroups: Record<IslandId, IslandGroupEntry>;
   milestonePins: MilestonePinEntry[];
   structures: Map<string, BuiltStructure>;
   steppingStones: SteppingStoneGroup[];
+  teleportPortals: TeleportPortal[];
   currentBeaconPos: THREE.Vector3;
   graduationAnchor: THREE.Vector3;
   setBirdsGraduationSwirl: (amount: number) => void;
@@ -114,7 +129,8 @@ function createExtrudedLayer(
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth,
     bevelEnabled: true,
-    bevelSegments: 2,
+    bevelSegments: 3,
+    curveSegments: 36,
     steps: 1,
     bevelSize,
     bevelThickness: bevelSize * 0.75,
@@ -128,7 +144,7 @@ function createExtrudedLayer(
     roughnessMap: pbrTextures?.roughnessMap ?? null,
     roughness,
     metalness: 0.03,
-    flatShading: !pbrTextures,
+    flatShading: false,
   });
   if (rimUniforms) {
     applyFresnelRimLight(mat, rimUniforms, 0.36);
@@ -151,36 +167,55 @@ function createLowPolyTree(
   const tree = new THREE.Group();
   tree.position.set(x, y, z);
 
-  const trunkGeo = new THREE.CylinderGeometry(0.11 * scale, 0.16 * scale, 0.75 * scale, 7);
+  // Curved, tapered trunk
+  const trunkCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.05 * scale, 0.42 * scale, 0.03 * scale),
+    new THREE.Vector3(-0.02 * scale, 0.85 * scale, -0.02 * scale),
+  ]);
+  const trunkGeo = new THREE.TubeGeometry(trunkCurve, 10, 0.115 * scale, 10, false);
   const trunkMat = new THREE.MeshStandardMaterial({
     color: barkTextures ? '#ffffff' : DIORAMA_PALETTE.barkShadow,
     map: barkTextures?.map ?? null,
     bumpMap: barkTextures?.bumpMap ?? null,
     bumpScale: barkTextures ? 0.14 : 0,
-    roughness: 0.92,
-    flatShading: !barkTextures,
+    roughness: 0.9,
+    flatShading: false,
   });
   const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-  trunk.position.y = 0.375 * scale;
   trunk.castShadow = true;
   trunk.receiveShadow = true;
   tree.add(trunk);
 
   const leafMat = new THREE.MeshStandardMaterial({
     color: foliageColor,
-    roughness: 0.84,
-    flatShading: true,
+    roughness: 0.8,
+    flatShading: false,
   });
 
-  for (let i = 0; i < layers; i += 1) {
-    const radius = (0.72 - i * 0.16) * scale;
-    const height = (0.95 - i * 0.12) * scale;
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 7), leafMat);
-    cone.position.y = (0.85 + i * 0.48) * scale;
-    cone.castShadow = true;
-    cone.receiveShadow = true;
-    tree.add(cone);
+  // Fuller multi-layered rounded foliage clusters
+  const clusterOffsets: Array<[number, number, number, number]> = [
+    [0, 1.08, 0, 0.58],
+    [-0.32, 0.98, 0.2, 0.42],
+    [0.32, 1.0, -0.18, 0.4],
+    [0.05, 1.42, 0.04, 0.44],
+  ];
+  if (layers >= 3) {
+    clusterOffsets.push(
+      [-0.18, 1.28, -0.26, 0.36],
+      [0.2, 1.32, 0.24, 0.34],
+      [0, 1.7, 0, 0.32],
+    );
   }
+
+  clusterOffsets.forEach(([cx, cy, cz, r]) => {
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(r * scale, 14, 10), leafMat);
+    crown.position.set(cx * scale, cy * scale, cz * scale);
+    crown.scale.set(1.08, 0.86, 1.08);
+    crown.castShadow = true;
+    crown.receiveShadow = true;
+    tree.add(crown);
+  });
 
   return tree;
 }
@@ -212,6 +247,30 @@ function createChevronBirdGeometry(): THREE.BufferGeometry {
     0.0, 0.02, 0.24,
     0.0, 0.0, -0.05,
     0.36, 0.10, -0.14,
+  ]);
+  geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Stylized 3-blade low-poly grass tuft BufferGeometry for InstancedMesh meadows.
+ */
+function createGrassTuftGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const vertices = new Float32Array([
+    // Center tall blade
+    -0.055, 0.0, 0.0,
+    0.055, 0.0, 0.0,
+    0.015, 0.35, 0.02,
+    // Left-angled blade
+    -0.03, 0.0, 0.05,
+    0.04, 0.0, -0.04,
+    -0.11, 0.27, 0.07,
+    // Right-angled blade
+    -0.04, 0.0, -0.04,
+    0.04, 0.0, 0.05,
+    0.11, 0.29, -0.06,
   ]);
   geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
   geo.computeVertexNormals();
@@ -268,7 +327,7 @@ export function buildDioramaWorld(
   seaMesh.position.y = -0.65;
   worldRoot.add(seaMesh);
 
-  // Distant Silhouetted Mountain & Cloud Vistas around outer sea horizon (r ~ 78..95)
+  // Distant Silhouetted Mountain, Sky Sanctuary Arches, Monoliths & Cloud Sea (r ~ 66..96)
   const distantVistaGroup = new THREE.Group();
   const distantPeakMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.distantPeak,
@@ -285,6 +344,13 @@ export function buildDioramaWorld(
     transparent: true,
     opacity: 0.72,
   });
+  const distantCloudUpperMat = new THREE.MeshBasicMaterial({
+    color: DIORAMA_PALETTE.cloudMid,
+    transparent: true,
+    opacity: 0.54,
+  });
+
+  const distantMonoliths: Array<{ mesh: THREE.Mesh; baseY: number; phase: number; speed: number }> = [];
 
   const vistaCount = 16;
   for (let i = 0; i < vistaCount; i += 1) {
@@ -302,22 +368,95 @@ export function buildDioramaWorld(
     peak.position.set(vx, peakHeight * 0.42 - 1.2, vz);
     peak.rotation.y = angle;
     distantVistaGroup.add(peak);
+  }
 
-    if (i % 2 === 0) {
-      const cloudBank = new THREE.Group();
-      cloudBank.position.set(
-        Math.cos(angle + 0.14) * (dist - 3),
-        5.5 + (i % 3) * 2.5,
-        Math.sin(angle + 0.14) * (dist - 3),
-      );
-      const puffA = new THREE.Mesh(new THREE.IcosahedronGeometry(3.4, 1), distantCloudMat);
-      const puffB = new THREE.Mesh(new THREE.IcosahedronGeometry(2.5, 1), distantCloudMat);
-      puffB.position.set(2.8, -0.4, 0.5);
-      const puffC = new THREE.Mesh(new THREE.IcosahedronGeometry(2.2, 1), distantCloudMat);
-      puffC.position.set(-2.5, -0.5, -0.4);
-      cloudBank.add(puffA, puffB, puffC);
-      distantVistaGroup.add(cloudBank);
-    }
+  // Ancient Stone Sky-Arches (6 monumental sanctuary arches around the horizon)
+  const archPillarGeo = new THREE.CylinderGeometry(0.95, 1.45, 13.5, 6);
+  const archSpanGeo = new THREE.TorusGeometry(4.6, 0.85, 6, 12, Math.PI);
+  for (let i = 0; i < 6; i += 1) {
+    const angle = (i / 6) * Math.PI * 2 + 0.28;
+    const dist = 69 + (i % 3) * 7.5;
+    const archGroup = new THREE.Group();
+    archGroup.position.set(Math.cos(angle) * dist, -0.8 + (i % 2) * 1.4, Math.sin(angle) * dist);
+    archGroup.rotation.y = angle + Math.PI * 0.5;
+    const archMat = i % 2 === 0 ? distantPeakMat : distantPeakFarMat;
+
+    const leftPillar = new THREE.Mesh(archPillarGeo, archMat);
+    leftPillar.position.set(-4.6, 6.2, 0);
+    leftPillar.rotation.z = -0.05;
+    const rightPillar = new THREE.Mesh(archPillarGeo, archMat);
+    rightPillar.position.set(4.6, 6.2, 0);
+    rightPillar.rotation.z = 0.05;
+    const archCrown = new THREE.Mesh(archSpanGeo, archMat);
+    archCrown.position.set(0, 12.6, 0);
+    archGroup.add(leftPillar, rightPillar, archCrown);
+    const scale = 0.85 + (i % 3) * 0.22;
+    archGroup.scale.setScalar(scale);
+    distantVistaGroup.add(archGroup);
+  }
+
+  // Floating Stone Monoliths (12 slender obelisks suspended in distant mist)
+  const monolithGeo = new THREE.CylinderGeometry(0.55, 1.05, 8.5, 5);
+  for (let i = 0; i < 12; i += 1) {
+    const angle = (i / 12) * Math.PI * 2 + 0.19;
+    const dist = 66.5 + (i % 5) * 6.2;
+    const baseY = 6.5 + (i % 4) * 2.8;
+    const monolith = new THREE.Mesh(
+      monolithGeo,
+      i % 2 === 0 ? distantPeakFarMat : distantPeakMat,
+    );
+    monolith.position.set(Math.cos(angle) * dist, baseY, Math.sin(angle) * dist);
+    monolith.rotation.set(((i % 3) - 1) * 0.08, angle * 0.7, ((i % 2) - 0.5) * 0.11);
+    const s = 0.75 + (i % 4) * 0.22;
+    monolith.scale.set(s, s * (1.0 + (i % 3) * 0.18), s);
+    distantVistaGroup.add(monolith);
+    distantMonoliths.push({
+      mesh: monolith,
+      baseY,
+      phase: i * 0.85,
+      speed: 0.45 + (i % 3) * 0.12,
+    });
+  }
+
+  // Tilted Ancient Stone Rings (5 giant Sky-style rings)
+  const ringGeo = new THREE.TorusGeometry(6.2, 0.52, 6, 18);
+  for (let i = 0; i < 5; i += 1) {
+    const angle = (i / 5) * Math.PI * 2 + 0.52;
+    const dist = 73 + (i % 3) * 9.5;
+    const ring = new THREE.Mesh(
+      ringGeo,
+      i % 2 === 0 ? distantPeakFarMat : distantPeakMat,
+    );
+    ring.position.set(Math.cos(angle) * dist, 10.5 + (i % 3) * 3.2, Math.sin(angle) * dist);
+    ring.rotation.set(0.35 + (i % 3) * 0.14, angle + 0.4, 0.25 - (i % 2) * 0.35);
+    ring.scale.setScalar(0.85 + (i % 3) * 0.25);
+    distantVistaGroup.add(ring);
+  }
+
+  // Multi-Layered Horizon Cloud Sea (24 soft cloud clusters across 2 altitude bands)
+  const cloudPuffGeoA = new THREE.IcosahedronGeometry(3.8, 1);
+  const cloudPuffGeoB = new THREE.IcosahedronGeometry(2.8, 1);
+  const cloudPuffGeoC = new THREE.IcosahedronGeometry(2.3, 1);
+  for (let i = 0; i < 24; i += 1) {
+    const angle = (i / 24) * Math.PI * 2 + (i % 2) * 0.08;
+    const isUpperBand = i % 2 === 1;
+    const dist = (isUpperBand ? 76 : 68) + (i % 5) * 4.8;
+    const yPos = isUpperBand ? 8.2 + (i % 3) * 2.1 : 1.6 + (i % 3) * 1.25;
+    const mat = isUpperBand ? distantCloudUpperMat : distantCloudMat;
+
+    const cloudBank = new THREE.Group();
+    cloudBank.position.set(Math.cos(angle) * dist, yPos, Math.sin(angle) * dist);
+    cloudBank.rotation.y = angle + Math.PI * 0.5;
+    const puffA = new THREE.Mesh(cloudPuffGeoA, mat);
+    puffA.scale.set(1.45, 0.62, 0.95);
+    const puffB = new THREE.Mesh(cloudPuffGeoB, mat);
+    puffB.position.set(3.2, -0.35, 0.45);
+    puffB.scale.set(1.3, 0.58, 0.9);
+    const puffC = new THREE.Mesh(cloudPuffGeoC, mat);
+    puffC.position.set(-2.9, -0.42, -0.35);
+    puffC.scale.set(1.25, 0.55, 0.88);
+    cloudBank.add(puffA, puffB, puffC);
+    distantVistaGroup.add(cloudBank);
   }
   worldRoot.add(distantVistaGroup);
 
@@ -496,7 +635,7 @@ export function buildDioramaWorld(
     [-1.4, -0.8], [-2.0, -1.6], [1.2, 1.9], [2.4, 2.3],
   ];
   foundPathCoords.forEach(([px, pz]) => {
-    const step = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.4, 0.1, 6), stoneMat);
+    const step = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.4, 0.1, 16), stoneMat);
     step.position.set(px, foundTopY + 0.04, pz);
     step.receiveShadow = true;
     foundationGroup.add(step);
@@ -586,16 +725,16 @@ export function buildDioramaWorld(
     roughness: 0.9,
   });
 
-  const ring1 = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.7, 0.35, 16), arenaDarkStoneMat);
+  const ring1 = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.7, 0.35, 48), arenaDarkStoneMat);
   ring1.position.set(0, arenaTopY + 0.17, 0);
   ring1.receiveShadow = true;
   ring1.castShadow = true;
-  const ring2 = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.85, 0.32, 16), arenaRingMat);
+  const ring2 = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.85, 0.32, 48), arenaRingMat);
   ring2.position.set(0, arenaTopY + 0.45, 0);
   ring2.receiveShadow = true;
   ring2.castShadow = true;
   const dais = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.4, 1.55, 0.25, 12),
+    new THREE.CylinderGeometry(1.4, 1.55, 0.25, 48),
     new THREE.MeshStandardMaterial({
       color: DIORAMA_PALETTE.cliffHighlight,
       map: textures.ruinStone.map,
@@ -695,7 +834,7 @@ export function buildDioramaWorld(
   lowerCloudTier.position.set(-2.8, -0.6, 1.2);
   cloudGroup.add(lowerCloudTier);
 
-  const lowerRockGeo = new THREE.ConeGeometry(4.6, 3.2, 7);
+  const lowerRockGeo = new THREE.ConeGeometry(4.6, 3.2, 48);
   lowerRockGeo.rotateX(Math.PI);
   const cloudRockMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.cliffMid,
@@ -723,7 +862,7 @@ export function buildDioramaWorld(
     applyFresnelRimLight(lowerGrassMat, rimUniforms, 0.36);
   }
   const lowerGrass = new THREE.Mesh(
-    new THREE.CylinderGeometry(4.7, 4.4, 0.45, 9),
+    new THREE.CylinderGeometry(4.7, 4.4, 0.45, 48),
     lowerGrassMat,
   );
   lowerGrass.position.y = 0.2;
@@ -736,7 +875,7 @@ export function buildDioramaWorld(
   upperCloudTier.position.set(3.2, 2.5, -1.2);
   cloudGroup.add(upperCloudTier);
 
-  const upperRockGeo = new THREE.ConeGeometry(4.2, 3.4, 7);
+  const upperRockGeo = new THREE.ConeGeometry(4.2, 3.4, 48);
   upperRockGeo.rotateX(Math.PI);
   const upperRock = new THREE.Mesh(upperRockGeo, cloudRockMat);
   upperRock.position.y = -1.7;
@@ -754,7 +893,7 @@ export function buildDioramaWorld(
     applyFresnelRimLight(upperGrassMat, rimUniforms, 0.36);
   }
   const upperGrass = new THREE.Mesh(
-    new THREE.CylinderGeometry(4.3, 4.0, 0.45, 9),
+    new THREE.CylinderGeometry(4.3, 4.0, 0.45, 48),
     upperGrassMat,
   );
   upperGrass.position.y = 0.2;
@@ -820,8 +959,8 @@ export function buildDioramaWorld(
     color: DIORAMA_PALETTE.cloudLit,
     emissive: DIORAMA_PALETTE.cloudMid,
     emissiveIntensity: 0.16,
-    roughness: 0.92,
-    flatShading: true,
+    roughness: 0.88,
+    flatShading: false,
   });
   const puffPositions: Array<[number, number, number, number]> = [
     [-5.8, -1.8, 2.6, 1.1],
@@ -840,7 +979,7 @@ export function buildDioramaWorld(
       [0.1 * sc, 0.35 * sc, 0.15 * sc, 0.62 * sc],
     ];
     spheres.forEach(([sx, sy, sz, r]) => {
-      const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), puffMat);
+      const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), puffMat);
       m.position.set(sx, sy, sz);
       m.castShadow = true;
       puff.add(m);
@@ -960,11 +1099,11 @@ export function buildDioramaWorld(
     [4.4, 1.6, 2.5, 3.8],
   ];
   peaks.forEach(([px, pz, rad, h]) => {
-    const peak = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 6), rockSlopeMat);
+    const peak = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 24), rockSlopeMat);
     peak.position.set(px, aiTopY + h * 0.5 - 0.1, pz);
     peak.castShadow = true;
     peak.receiveShadow = true;
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.46, h * 0.42, 6), snowCapMat);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.46, h * 0.42, 24), snowCapMat);
     cap.position.set(px, aiTopY + h * 0.8 - 0.05, pz);
     cap.castShadow = true;
     aiGroup.add(peak, cap);
@@ -1072,7 +1211,7 @@ export function buildDioramaWorld(
   for (let i = 0; i < 6; i += 1) {
     const t = (i + 0.5) / 6;
     const pt = fToCCurve.getPoint(t);
-    const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.72, 0.38, 7), stoneMat);
+    const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.72, 0.38, 24), stoneMat);
     stone.position.copy(pt);
     stone.castShadow = true;
     stone.receiveShadow = true;
@@ -1089,7 +1228,7 @@ export function buildDioramaWorld(
   for (let i = 0; i < 8; i += 1) {
     const t = (i + 0.4) / 8;
     const pt = fToAiCurve.getPoint(t);
-    const islet = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 0.45, 7), stoneMat);
+    const islet = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 0.45, 24), stoneMat);
     islet.position.copy(pt);
     islet.receiveShadow = true;
     islet.castShadow = true;
@@ -1152,7 +1291,7 @@ export function buildDioramaWorld(
   });
 
   // Build 3D stepping-stone trails along each island's ordered milestone anchors
-  const steppingStoneGeo = new THREE.CylinderGeometry(0.26, 0.32, 0.09, 7);
+  const steppingStoneGeo = new THREE.CylinderGeometry(0.26, 0.32, 0.09, 16);
   const steppingStoneMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     map: textures.stone.map,
@@ -1208,6 +1347,323 @@ export function buildDioramaWorld(
     steppingStones.push({ islandId, mesh: instancedStones, positions: stonePositions });
     worldRoot.add(instancedStones);
   });
+
+  // ==================== 8b. GLOWING STONE PATH LANTERNS ====================
+  const lanternPlacements: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  for (let sIdx = 0; sIdx < steppingStones.length; sIdx += 1) {
+    const group = steppingStones[sIdx];
+    const pts = group.positions;
+    let sideToggle = 0;
+    for (let i = 2; i < pts.length - 1; i += 4) {
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      const tx = next.x - prev.x;
+      const tz = next.z - prev.z;
+      const tLen = Math.hypot(tx, tz) || 1;
+      const nx = -tz / tLen;
+      const nz = tx / tLen;
+      const side = sideToggle % 2 === 0 ? 1 : -1;
+      sideToggle += 1;
+
+      const lx = pts[i].x + nx * 0.52 * side;
+      const lz = pts[i].z + nz * 0.52 * side;
+      const { groundY, isWater } = resolveGroundHeight(group.islandId, lx, lz, pts[i].y);
+      if (!isWater) {
+        lanternPlacements.push({
+          x: lx,
+          y: groundY,
+          z: lz,
+          yaw: Math.atan2(tx, tz),
+        });
+      }
+    }
+  }
+
+  if (lanternPlacements.length > 0) {
+    const lanternPostGeo = new THREE.CylinderGeometry(0.075, 0.115, 0.44, 6);
+    const lanternPostMat = new THREE.MeshStandardMaterial({
+      color: DIORAMA_PALETTE.cliffMid,
+      roughness: 0.86,
+      flatShading: true,
+    });
+    if (rimUniforms) {
+      applyFresnelRimLight(lanternPostMat, rimUniforms, 0.36);
+    }
+    const lanternCoreGeo = new THREE.OctahedronGeometry(0.085, 0);
+    const lanternCoreMat = new THREE.MeshStandardMaterial({
+      color: '#FFF8E7',
+      emissive: '#FFE89E',
+      emissiveIntensity: 1.5,
+      roughness: 0.22,
+    });
+
+    const lanternPostsInstanced = new THREE.InstancedMesh(
+      lanternPostGeo,
+      lanternPostMat,
+      lanternPlacements.length,
+    );
+    lanternPostsInstanced.castShadow = true;
+    lanternPostsInstanced.receiveShadow = true;
+
+    const lanternCoresInstanced = new THREE.InstancedMesh(
+      lanternCoreGeo,
+      lanternCoreMat,
+      lanternPlacements.length,
+    );
+
+    for (let i = 0; i < lanternPlacements.length; i += 1) {
+      const lp = lanternPlacements[i];
+      dummy.position.set(lp.x, lp.y + 0.22, lp.z);
+      dummy.rotation.set(0, lp.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      lanternPostsInstanced.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(lp.x, lp.y + 0.48, lp.z);
+      dummy.rotation.set(0, lp.yaw + Math.PI * 0.25, 0);
+      dummy.scale.set(0.95, 1.15, 0.95);
+      dummy.updateMatrix();
+      lanternCoresInstanced.setMatrixAt(i, dummy.matrix);
+    }
+    lanternPostsInstanced.instanceMatrix.needsUpdate = true;
+    lanternCoresInstanced.instanceMatrix.needsUpdate = true;
+    worldRoot.add(lanternPostsInstanced, lanternCoresInstanced);
+  }
+
+  // ==================== 8b-2. ISLAND-TO-ISLAND TELEPORT PORTALS ====================
+  const portalSpecs: Array<{
+    fromIsland: IslandId;
+    toIsland: IslandId;
+    localX: number;
+    localY: number;
+    localZ: number;
+  }> = [
+    // Foundation -> Arena, Cloud, AI Frontier
+    { fromIsland: 'foundation', toIsland: 'arena', localX: 6.4, localY: foundTopY, localZ: 0.8 },
+    { fromIsland: 'foundation', toIsland: 'cloud', localX: 1.8, localY: foundTopY, localZ: -5.6 },
+    { fromIsland: 'foundation', toIsland: 'ai-frontier', localX: 5.4, localY: foundTopY, localZ: -4.4 },
+    // Arena -> Foundation, Cloud
+    { fromIsland: 'arena', toIsland: 'foundation', localX: -6.2, localY: arenaTopY, localZ: 0.4 },
+    { fromIsland: 'arena', toIsland: 'cloud', localX: -4.8, localY: arenaTopY, localZ: -4.6 },
+    // Cloud -> Foundation, AI Frontier
+    { fromIsland: 'cloud', toIsland: 'foundation', localX: -5.4, localY: -0.175, localZ: 4.0 },
+    { fromIsland: 'cloud', toIsland: 'ai-frontier', localX: 6.2, localY: 2.925, localZ: -1.6 },
+    // AI Frontier -> Cloud, Foundation
+    { fromIsland: 'ai-frontier', toIsland: 'cloud', localX: -6.2, localY: aiTopY, localZ: -0.6 },
+    { fromIsland: 'ai-frontier', toIsland: 'foundation', localX: -4.4, localY: aiTopY, localZ: 4.8 },
+  ];
+
+  const portalStoneMat = new THREE.MeshStandardMaterial({
+    color: DIORAMA_PALETTE.cliffHighlight,
+    map: textures.ruinStone.map,
+    bumpMap: textures.ruinStone.bumpMap,
+    bumpScale: 0.14,
+    roughness: 0.82,
+    flatShading: false,
+  });
+  const portalDarkStoneMat = new THREE.MeshStandardMaterial({
+    color: DIORAMA_PALETTE.cliffMid,
+    map: textures.stone.map,
+    bumpMap: textures.stone.bumpMap,
+    bumpScale: 0.12,
+    roughness: 0.88,
+    flatShading: false,
+  });
+  if (rimUniforms) {
+    applyFresnelRimLight(portalStoneMat, rimUniforms, 0.4);
+    applyFresnelRimLight(portalDarkStoneMat, rimUniforms, 0.36);
+  }
+
+  const teleportPortals: TeleportPortal[] = [];
+  const portalVortexMaterials: THREE.ShaderMaterial[] = [];
+  const portalKeystones: Array<{ mesh: THREE.Mesh; baseY: number; phase: number }> = [];
+
+  portalSpecs.forEach((spec, idx) => {
+    const fromCenter = islandAnchors[spec.fromIsland];
+    const toCenter = islandAnchors[spec.toIsland];
+    const worldPos = new THREE.Vector3(
+      fromCenter.x + spec.localX,
+      fromCenter.y + spec.localY,
+      fromCenter.z + spec.localZ,
+    );
+
+    // Orient archway to face toward the island center (so traveler approaches the front)
+    const toIslandCenterX = fromCenter.x - worldPos.x;
+    const toIslandCenterZ = fromCenter.z - worldPos.z;
+    const facingYaw = Math.atan2(toIslandCenterX, toIslandCenterZ);
+
+    const portalGroup = new THREE.Group();
+    portalGroup.position.copy(worldPos);
+    portalGroup.rotation.y = facingYaw;
+    worldRoot.add(portalGroup);
+
+    // Stepped stone dais
+    const dais = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.06, 0.14, 16), portalDarkStoneMat);
+    dais.position.y = 0.07;
+    dais.castShadow = true;
+    dais.receiveShadow = true;
+    portalGroup.add(dais);
+
+    // Sculpted twin stone pillars + arch ring
+    [-0.58, 0.58].forEach((px) => {
+      const pBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.14, 12), portalDarkStoneMat);
+      pBase.position.set(px, 0.21, 0);
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.24, 12), portalStoneMat);
+      pillar.position.set(px, 0.88, 0);
+      pillar.castShadow = true;
+      portalGroup.add(pBase, pillar);
+    });
+
+    const archMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(0.58, 0.12, 12, 24, Math.PI),
+      portalStoneMat,
+    );
+    archMesh.position.y = 1.48;
+    archMesh.castShadow = true;
+    portalGroup.add(archMesh);
+
+    // Floating rune keystone above arch
+    const keystoneMat = new THREE.MeshStandardMaterial({
+      color: '#6EE7B7',
+      emissive: '#FFE89E',
+      emissiveIntensity: 0.55,
+      roughness: 0.25,
+      flatShading: false,
+    });
+    const keystone = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 0), keystoneMat);
+    keystone.position.y = 2.24;
+    portalGroup.add(keystone);
+    portalKeystones.push({ mesh: keystone, baseY: 2.24, phase: idx * 0.9 });
+
+    // Glowing swirling energy vortex disc inside arch
+    const vortexMat = createPortalVortexMaterial();
+    portalVortexMaterials.push(vortexMat);
+    const vortexDisc = new THREE.Mesh(new THREE.CircleGeometry(0.56, 28), vortexMat);
+    vortexDisc.position.y = 1.15;
+    vortexDisc.scale.set(0.95, 1.38, 1);
+    portalGroup.add(vortexDisc);
+
+    // Raycast hit sphere
+    const hitMesh = createHitSphere(1.05, {
+      teleportToIsland: spec.toIsland,
+      portalId: `portal-${spec.fromIsland}-to-${spec.toIsland}`,
+    });
+    hitMesh.position.y = 1.15;
+    portalGroup.add(hitMesh);
+
+    const frontPos = new THREE.Vector3(
+      worldPos.x + Math.sin(facingYaw) * 1.45,
+      worldPos.y,
+      worldPos.z + Math.cos(facingYaw) * 1.45,
+    );
+    const labelPos = new THREE.Vector3(worldPos.x, worldPos.y + 2.65, worldPos.z);
+
+    // Subtle directional hint toward destination island
+    void toCenter;
+
+    teleportPortals.push({
+      id: `portal-${spec.fromIsland}-to-${spec.toIsland}`,
+      fromIsland: spec.fromIsland,
+      toIsland: spec.toIsland,
+      worldPos,
+      frontPos,
+      labelPos,
+      hitMesh,
+      interactRadius: 2.25,
+      setGlow: (intensity: number) => {
+        const clamped = THREE.MathUtils.clamp(intensity, 0, 1);
+        vortexMat.uniforms.uGlow.value = clamped;
+        keystoneMat.emissiveIntensity = 0.55 + clamped * 0.95;
+      },
+    });
+  });
+
+  // ==================== 8c. WIND-SWAYING MEADOW GRASS (~280 TUFTS) ====================
+  const windGrassGeo = createGrassTuftGeometry();
+  const windGrassMat = createWindGrassMaterial(rimUniforms, 0.34);
+  const grassQuota: Array<{ islandId: IslandId; count: number }> = [
+    { islandId: 'foundation', count: 80 },
+    { islandId: 'arena', count: 80 },
+    { islandId: 'cloud', count: 60 },
+    { islandId: 'ai-frontier', count: 60 },
+  ];
+  const grassPlacements: Array<{ x: number; y: number; z: number; yaw: number; scale: number; tint: number }> = [];
+  const GOLDEN_ANGLE = 2.399963229728653;
+
+  for (let q = 0; q < grassQuota.length; q += 1) {
+    const { islandId, count } = grassQuota[q];
+    const topo = ISLAND_TOPOLOGY[islandId];
+    const islandAnchorsList = anchorsByIsland[islandId].map((a) => anchorTo3D(a));
+
+    for (let i = 0; i < count; i += 1) {
+      const platform = topo.platforms[i % topo.platforms.length];
+      const rNorm = Math.sqrt((i + 0.5) / count);
+      const theta = i * GOLDEN_ANGLE + q * 1.1;
+      const rx = platform.radius * (platform.scaleX ?? 1) * 0.82;
+      const rz = platform.radius * (platform.scaleZ ?? 1) * 0.82;
+      const wx = topo.center3D.x + platform.centerOffset.x + Math.cos(theta) * rNorm * rx;
+      const wz = topo.center3D.z + platform.centerOffset.z + Math.sin(theta) * rNorm * rz;
+      const preferredY = topo.center3D.y + platform.centerOffset.y + 0.25;
+
+      const { groundY, isWater } = resolveGroundHeight(islandId, wx, wz, preferredY);
+      if (isWater) continue;
+
+      let nearStructure = false;
+      for (let a = 0; a < islandAnchorsList.length; a += 1) {
+        const ap = islandAnchorsList[a];
+        const dx = wx - ap.x;
+        const dz = wz - ap.z;
+        if (dx * dx + dz * dz < 1.35 * 1.35) {
+          nearStructure = true;
+          break;
+        }
+      }
+      if (nearStructure) continue;
+
+      grassPlacements.push({
+        x: wx,
+        y: groundY,
+        z: wz,
+        yaw: (theta * 1.7) % (Math.PI * 2),
+        scale: 0.78 + ((i * 17) % 11) * 0.045,
+        tint: ((i * 23 + q * 7) % 100) / 100,
+      });
+    }
+  }
+
+  if (grassPlacements.length > 0) {
+    const grassInstanced = new THREE.InstancedMesh(
+      windGrassGeo,
+      windGrassMat,
+      grassPlacements.length,
+    );
+    grassInstanced.receiveShadow = true;
+    const grassDeepCol = new THREE.Color(DIORAMA_PALETTE.grassDeep);
+    const grassMidCol = new THREE.Color(DIORAMA_PALETTE.grassMid);
+    const grassSunCol = new THREE.Color(DIORAMA_PALETTE.grassSunlit);
+    const tmpGrassCol = new THREE.Color();
+
+    for (let i = 0; i < grassPlacements.length; i += 1) {
+      const gp = grassPlacements[i];
+      dummy.position.set(gp.x, gp.y - 0.015, gp.z);
+      dummy.rotation.set(0, gp.yaw, 0);
+      dummy.scale.set(gp.scale, gp.scale * (0.9 + gp.tint * 0.28), gp.scale);
+      dummy.updateMatrix();
+      grassInstanced.setMatrixAt(i, dummy.matrix);
+
+      if (gp.tint < 0.35) {
+        tmpGrassCol.copy(grassDeepCol).lerp(grassMidCol, gp.tint / 0.35);
+      } else {
+        tmpGrassCol.copy(grassMidCol).lerp(grassSunCol, (gp.tint - 0.35) / 0.65);
+      }
+      grassInstanced.setColorAt(i, tmpGrassCol);
+    }
+    grassInstanced.instanceMatrix.needsUpdate = true;
+    if (grassInstanced.instanceColor) {
+      grassInstanced.instanceColor.needsUpdate = true;
+    }
+    worldRoot.add(grassInstanced);
+  }
 
   // ==================== 9. "BẠN ĐANG Ở ĐÂY" BEACON ====================
   const travelerState = computeWorldTravelerState(milestones);
@@ -1540,15 +1996,20 @@ export function buildDioramaWorld(
     travelerState?: TravelerBirdGuideState,
   ) => {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
-    // Update GLSL shader uniforms (Sky Dome, Water, Light Pillars, Sunbeams, Light-Motes)
+    // Update GLSL shader uniforms (Sky Dome, Water, Light Pillars, Sunbeams, Light-Motes, Wind Grass)
     skyDomeMat.uniforms.uTime.value = elapsed;
     seaMat.uniforms.uTime.value = elapsed;
     motesMat.uniforms.uTime.value = elapsed;
+    (windGrassMat.userData.uTime as { value: number }).value = elapsed;
     for (let i = 0; i < pillarMaterials.length; i += 1) {
       pillarMaterials[i].uniforms.uTime.value = elapsed;
     }
     for (let i = 0; i < sunbeamMaterials.length; i += 1) {
       sunbeamMaterials[i].uniforms.uTime.value = elapsed;
+    }
+    for (let i = 0; i < distantMonoliths.length; i += 1) {
+      const m = distantMonoliths[i];
+      m.mesh.position.y = m.baseY + Math.sin(elapsed * m.speed + m.phase) * 0.45;
     }
 
     // Attract 5-8 nearest birds to fly alongside SkyTraveler's cape wings when gliding
@@ -1738,6 +2199,16 @@ export function buildDioramaWorld(
       structure.update?.(elapsed);
     });
 
+    // Update teleport portal vortex shaders & floating keystones
+    for (let i = 0; i < portalVortexMaterials.length; i += 1) {
+      portalVortexMaterials[i].uniforms.uTime.value = elapsed;
+    }
+    for (let i = 0; i < portalKeystones.length; i += 1) {
+      const k = portalKeystones[i];
+      k.mesh.position.y = k.baseY + Math.sin(elapsed * 2.4 + k.phase) * 0.07;
+      k.mesh.rotation.y = elapsed * 1.1 + k.phase;
+    }
+
     // Bobbing "Bạn đang ở đây" beacon
     beaconGroup.position.y = currentBeaconPos.y + Math.sin(elapsed * 2.2) * 0.28;
     beaconDiamond.rotation.y = elapsed * 1.1;
@@ -1764,6 +2235,7 @@ export function buildDioramaWorld(
     milestonePins,
     structures,
     steppingStones,
+    teleportPortals,
     currentBeaconPos,
     graduationAnchor,
     setBirdsGraduationSwirl,

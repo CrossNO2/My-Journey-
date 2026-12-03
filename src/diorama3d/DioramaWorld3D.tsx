@@ -33,6 +33,7 @@ import { DIORAMA_PALETTE } from './palette';
 import {
   buildDioramaWorld,
   type DioramaWorldHandle,
+  type TeleportPortal,
   type TravelerBirdGuideState,
 } from './sceneBuilder';
 import { SkyAtmosphere, type SkyTimePreset } from './SkyAtmosphere';
@@ -139,6 +140,12 @@ export function DioramaWorld3D({
   const [nearbyMilestoneId, setNearbyMilestoneId] = useState<string | null>(
     () => travelerLiveState.nearestMilestoneId,
   );
+  const [nearbyPortal, setNearbyPortal] = useState<TeleportPortal | null>(null);
+  const effectiveNearbyPortal =
+    activeIslandId !== null && nearbyPortal?.fromIsland === activeIslandId
+      ? nearbyPortal
+      : null;
+  const [teleportPortals, setTeleportPortals] = useState<TeleportPortal[]>([]);
 
   // Refs for imperative 60fps HTML pin positioning (zero React re-renders per frame)
   const islandPinRefs = useRef<Record<IslandId, HTMLButtonElement | null>>({
@@ -150,6 +157,7 @@ export function DioramaWorld3D({
   const beaconPinRef = useRef<HTMLDivElement | null>(null);
   const graduationPinRef = useRef<HTMLButtonElement | null>(null);
   const milestonePinRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const portalPinRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Latest props in refs for event listeners & RAF loop
   const activeIslandRef = useRef<IslandId | null>(activeIslandId);
@@ -328,7 +336,7 @@ export function DioramaWorld3D({
       director.enterOverview(aspect, false);
     } else {
       const topo = ISLAND_TOPOLOGY[activeIslandId];
-      const dropFromSky = prevIsland === null;
+      const dropFromSky = true;
       physics.spawnAtUV(
         activeIslandId,
         topo.spawnUV.u,
@@ -343,7 +351,7 @@ export function DioramaWorld3D({
         physics.position.z,
         physics.yaw,
       );
-      director.enterIsland(physics.position, physics.yaw, !dropFromSky);
+      director.enterIsland(physics.position, physics.yaw, false);
     }
   }, [activeIslandId]);
 
@@ -450,6 +458,7 @@ export function DioramaWorld3D({
       skyAtmosphere,
     });
     worldHandleRef.current = worldHandle;
+    setTeleportPortals(worldHandle.teleportPortals);
 
     const worldEvolution = new WorldEvolutionController(scene, { skyAtmosphere });
     worldEvolution.setMilestones(
@@ -485,6 +494,13 @@ export function DioramaWorld3D({
     };
     triggerSkyCallRef.current = triggerSkyCall;
 
+    const handleTeleportToIsland = (toIsland: IslandId) => {
+      proceduralSfx.unlock();
+      proceduralSfx.playWingSpread();
+      setNearbyPortal(null);
+      callbacksRef.current.onSelectIsland(toIsland);
+    };
+
     const physics = new TravelerPhysics({
       onInteract: (milestoneId) => {
         const found = milestonesRef.current.find((m) => m.id === milestoneId);
@@ -492,6 +508,10 @@ export function DioramaWorld3D({
           setSelectedMobileMilestoneId(found.id);
           callbacksRef.current.onSelectMilestone(found);
         }
+      },
+      onTeleport: handleTeleportToIsland,
+      onNearbyPortalChange: (portal) => {
+        setNearbyPortal(portal);
       },
       onCall: triggerSkyCall,
     });
@@ -567,6 +587,11 @@ export function DioramaWorld3D({
       const meshes = handle.milestonePins
         .filter((p) => p.islandId === currentIsland)
         .map((p) => p.hitMesh);
+      handle.teleportPortals.forEach((p) => {
+        if (p.fromIsland === currentIsland) {
+          meshes.push(p.hitMesh);
+        }
+      });
       if (skyTraveler.rootGroup.visible) {
         meshes.push(skyTraveler.hitMesh);
       }
@@ -599,11 +624,17 @@ export function DioramaWorld3D({
       const userData = hits[0].object.userData as {
         islandId?: IslandId;
         milestoneId?: string;
+        teleportToIsland?: IslandId;
         isTraveler?: boolean;
       };
 
       if (userData.isTraveler && activeIslandRef.current !== null) {
         triggerSkyCall();
+        return;
+      }
+
+      if (activeIslandRef.current !== null && userData.teleportToIsland) {
+        handleTeleportToIsland(userData.teleportToIsland);
         return;
       }
 
@@ -696,6 +727,7 @@ export function DioramaWorld3D({
           skyTraveler,
           handle.structures,
           currentIsland,
+          handle.teleportPortals,
         );
       }
 
@@ -878,6 +910,33 @@ export function DioramaWorld3D({
             el.style.transform = `translate3d(${proj.x.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
           }
         });
+
+        // Active island teleport portal pills
+        handle.teleportPortals.forEach((portal) => {
+          const el = portalPinRefs.current[portal.id];
+          if (!el) return;
+          if (currentIsland !== portal.fromIsland || !showLabelsRef.current) {
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+            return;
+          }
+          const proj = projectToScreen(
+            portal.labelPos,
+            camera,
+            currentWidth,
+            currentHeight,
+            projVec,
+          );
+          if (!proj.visible) {
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+          } else {
+            const py = THREE.MathUtils.clamp(proj.y, minPinY, maxPinY);
+            el.style.opacity = '1';
+            el.style.pointerEvents = 'auto';
+            el.style.transform = `translate3d(${proj.x.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
+          }
+        });
       }
 
       if (composer) {
@@ -962,6 +1021,7 @@ export function DioramaWorld3D({
       skyAtmosphere: skyAtmosphereRef.current ?? undefined,
     });
     worldHandleRef.current = nextHandle;
+    setTeleportPortals(nextHandle.teleportPortals);
     worldEvolutionRef.current?.setMilestones(
       milestones,
       nextHandle.structures,
@@ -1052,6 +1112,20 @@ export function DioramaWorld3D({
         <div
           ref={containerRef}
           className={`h-full w-full ${isHoveringInteractive ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'}`}
+        />
+
+        {/* Subtle Zen Mode Cinematic Letterbox */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 h-6 bg-[#181220]/70 transition-transform duration-500 ease-out ${
+            zenMode ? 'translate-y-0' : '-translate-y-full'
+          }`}
+        />
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 h-6 bg-[#181220]/70 transition-transform duration-500 ease-out ${
+            zenMode ? 'translate-y-0' : 'translate-y-full'
+          }`}
         />
 
         {/* World Mode Top Bar */}
@@ -1174,9 +1248,16 @@ export function DioramaWorld3D({
           <div className={zenOverlayClass}>
             <MobileControls
               nearbyMilestone={nearbyMilestone}
+              nearbyPortal={effectiveNearbyPortal}
               onInteract={(milestone) => {
                 setSelectedMobileMilestoneId(milestone.id);
                 onSelectMilestone(milestone);
+              }}
+              onTeleport={(toIsland) => {
+                proceduralSfx.unlock();
+                proceduralSfx.playWingSpread();
+                setNearbyPortal(null);
+                onSelectIsland(toIsland);
               }}
               onCall={() => triggerSkyCallRef.current()}
             />
@@ -1353,6 +1434,39 @@ export function DioramaWorld3D({
                     </span>
                   </div>
                 )}
+              </button>
+            );
+          })}
+          {/* Active Island Teleport Portal Pills */}
+          {teleportPortals.map((portal) => {
+            const targetLabel = WORLD_ISLANDS[portal.toIsland].label;
+            const isNearby = effectiveNearbyPortal?.id === portal.id;
+            return (
+              <button
+                key={portal.id}
+                ref={(el) => {
+                  portalPinRefs.current[portal.id] = el;
+                }}
+                type="button"
+                onClick={() => {
+                  proceduralSfx.unlock();
+                  proceduralSfx.playWingSpread();
+                  setNearbyPortal(null);
+                  onSelectIsland(portal.toIsland);
+                }}
+                style={{ opacity: 0, willChange: 'transform, opacity' }}
+                className={`absolute left-0 top-0 cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-bold shadow-md backdrop-blur-md transition-colors ${
+                  isNearby
+                    ? 'border-[#6EE7B7] bg-[#1D322E]/95 text-[#6EE7B7]'
+                    : 'border-[#6EE7B7]/45 bg-[#1D322E]/82 text-[#EAF2E8] hover:border-[#6EE7B7] hover:bg-[#1D322E]/95'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1">
+                  <Compass className="h-3 w-3 shrink-0 text-[#6EE7B7]" />
+                  <span>
+                    {VI.dioramaControls.portalPrefix} {targetLabel}
+                  </span>
+                </span>
               </button>
             );
           })}

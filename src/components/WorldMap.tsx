@@ -9,7 +9,6 @@ import {
   WORLD_VIEWBOX,
   segmentsToSvgPath,
 } from '../data/worldGeometry';
-import { useDioramaTilt } from '../hooks/useDioramaTilt';
 import { VI } from '../i18n/vi';
 import type { IslandId, Milestone } from '../types/journey';
 import { DioramaTiltShiftFrame } from './DioramaTiltShiftFrame';
@@ -68,10 +67,20 @@ function IslandProgressPill({
         height={height}
         rx="14"
         fill="#FFFFFF"
-        fillOpacity="0.96"
-        stroke={isHovered || isCurrent ? '#426B62' : '#B8D4C3'}
-        strokeWidth={isHovered || isCurrent ? 1.8 : 1.2}
+        fillOpacity="0.98"
+        stroke={isHovered || isCurrent ? '#35584F' : '#8EB8A5'}
+        strokeWidth={isHovered || isCurrent ? 1.9 : 1.35}
         filter="url(#worldShadowDesktop)"
+      />
+      <rect
+        x={-width / 2 + 1.5}
+        y={-height / 2 + 1.5}
+        width={width - 3}
+        height={height - 3}
+        rx="12.5"
+        fill="none"
+        stroke="#EAF2E8"
+        strokeWidth="0.9"
       />
       <text
         x="0"
@@ -80,7 +89,7 @@ function IslandProgressPill({
         className="font-serif-journal"
         fontSize="12.5"
         fontWeight="700"
-        fill="#233834"
+        fill="#1D302C"
       >
         {label}
       </text>
@@ -90,7 +99,7 @@ function IslandProgressPill({
         textAnchor="middle"
         fontSize="10"
         fontWeight="600"
-        fill={isCurrent ? '#426B62' : '#516B64'}
+        fill={isCurrent ? '#35584F' : '#46615A'}
       >
         {`${completedCount}/${totalCount} · ${percentage}%`}
       </text>
@@ -101,17 +110,6 @@ function IslandProgressPill({
 export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: WorldMapProps) {
   const [hoveredIsland, setHoveredIsland] = useState<IslandId | null>(null);
   const [graduationHovered, setGraduationHovered] = useState(false);
-  const { tilt, prefersReducedMotion, stageStyle, handlers } = useDioramaTilt();
-
-  const bgParallaxX = prefersReducedMotion ? 0 : -(tilt.parallaxX * 8);
-  const bgParallaxY = prefersReducedMotion ? 0 : -(tilt.parallaxY * 5);
-  const fgParallaxX = prefersReducedMotion ? 0 : tilt.parallaxX * 4.5;
-  const fgParallaxY = prefersReducedMotion ? 0 : tilt.parallaxY * 3;
-  const parallaxTransition = prefersReducedMotion
-    ? undefined
-    : tilt.isTilting
-      ? 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)'
-      : 'transform 480ms cubic-bezier(0.22, 1, 0.36, 1)';
 
   const travelerState = useMemo(
     () => computeWorldTravelerState(milestones),
@@ -165,9 +163,7 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
 
       {/* Full-Viewport Illustrated World SVG */}
       <div
-        {...handlers}
-        style={stageStyle}
-        className="diorama-tilt-stage relative overflow-hidden rounded-3xl border border-[#B8D4C3] bg-[#E5F0EC] shadow-sm"
+        className="relative overflow-hidden rounded-3xl border border-[#A8C9B7] bg-[#E5F0EC] shadow-sm"
       >
         <svg
           viewBox={`0 0 ${WORLD_VIEWBOX.width} ${WORLD_VIEWBOX.height}`}
@@ -235,19 +231,17 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
           {/* Sky & Mist Sea Atmosphere */}
           <rect width={WORLD_VIEWBOX.width} height={WORLD_VIEWBOX.height} fill="url(#worldSkySeaDesktop)" />
 
-          {/* Distant Horizon & Cloud Parallax Layer */}
-          <g
-            transform={`translate(${bgParallaxX.toFixed(2)}, ${bgParallaxY.toFixed(2)})`}
-            style={{ transition: parallaxTransition }}
-          >
+          {/* Distant Horizon & Cloud Layer */}
+          <g>
             <rect width={WORLD_VIEWBOX.width} height={WORLD_VIEWBOX.height} fill="url(#horizonSunGlow)" />
 
-            {/* Soft Mist Sea Ripples & Horizon Haze */}
-            <g fill="none" stroke="#CFE2D8" strokeWidth="1.2" opacity="0.72">
+            {/* Crisp Mist Sea Ripples & Horizon Contours */}
+            <g fill="none" stroke="#B7D4C7" strokeWidth="1.35" strokeLinecap="round" opacity="0.82">
               <path d="M 410 405 Q 495 395 580 405" />
               <path d="M 610 442 Q 690 434 770 442" />
               <path d="M 470 592 Q 565 582 660 592" />
               <path d="M 730 356 Q 800 348 865 356" />
+              <path d="M 290 365 Q 355 358 420 365" opacity="0.65" />
             </g>
 
             {/* Drifting Atmospheric Clouds */}
@@ -267,11 +261,8 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
             </g>
           </g>
 
-          {/* Foreground Diorama Islands & Routes Parallax Layer */}
-          <g
-            transform={`translate(${fgParallaxX.toFixed(2)}, ${fgParallaxY.toFixed(2)})`}
-            style={{ transition: parallaxTransition }}
-          >
+          {/* Foreground Diorama Islands & Routes Layer */}
+          <g>
           {/* ==================== 4 WORLD ROUTES / BRIDGES ==================== */}
           {WORLD_ROUTES.map((route) => {
             const state = travelerState.routes[route.id];
@@ -496,8 +487,8 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
             <path
               d="M 78 498 C 82 428, 165 385, 255 392 C 345 398, 412 442, 414 504 C 416 565, 342 598, 245 596 C 145 594, 74 558, 78 498 Z"
               fill="url(#foundationTopSun)"
-              stroke={hoveredIsland === 'foundation' ? '#426B62' : '#7CA892'}
-              strokeWidth={hoveredIsland === 'foundation' ? 2.4 : 1.5}
+              stroke={hoveredIsland === 'foundation' ? '#35584F' : '#6A9B83'}
+              strokeWidth={hoveredIsland === 'foundation' ? 2.5 : 1.75}
               filter="url(#worldShadowDesktop)"
             />
             {/* Top-left rim highlight */}
@@ -618,8 +609,8 @@ export function WorldMap({ milestones, onSelectIsland, onSelectMilestone }: Worl
             <path
               d="M 806 516 C 804 452, 876 410, 968 412 C 1060 414, 1134 456, 1132 520 C 1130 584, 1056 614, 962 612 C 870 610, 808 574, 806 516 Z"
               fill="url(#arenaTopSun)"
-              stroke={hoveredIsland === 'arena' ? '#8EC0AE' : '#4E7A6D'}
-              strokeWidth={hoveredIsland === 'arena' ? 2.6 : 1.5}
+              stroke={hoveredIsland === 'arena' ? '#A4D4C3' : '#5E9181'}
+              strokeWidth={hoveredIsland === 'arena' ? 2.6 : 1.75}
               filter="url(#worldShadowDesktop)"
             />
             <ellipse cx="968" cy="512" rx="138" ry="74" fill="#3B6558" opacity="0.92" />

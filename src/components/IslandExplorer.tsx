@@ -4,7 +4,6 @@ import { resolveMilestoneAnchor } from '../data/structureRegistry';
 import type { MilestoneSpatialAnchor } from '../data/structureRegistry';
 import { computeIslandTrailLayout } from '../data/worldGeometry';
 import type { IslandTrailLayout } from '../data/worldGeometry';
-import { useDioramaTilt } from '../hooks/useDioramaTilt';
 import { getStatusLabel, VI } from '../i18n/vi';
 import { emitNearbyMilestone, setTravelerPositionFrom2D } from '../store/travelerBridge';
 import type { IslandId, Milestone } from '../types/journey';
@@ -33,7 +32,6 @@ export function IslandExplorer({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedMilestoneId, setSelectedMilestoneId] = useState<string | null>(null);
   const [showLabels, setShowLabels] = useState(true);
-  const { stageStyle, handlers } = useDioramaTilt();
   const meta = ISLAND_META[islandId];
   const progress = useMemo(
     () => calculateIslandProgress(milestones, islandId),
@@ -188,10 +186,10 @@ export function IslandExplorer({
               width={boxW}
               height={boxH}
               rx={boxH / 2}
-              fill={isArena ? '#233834' : '#F6FAF5'}
-              fillOpacity={isArena ? 0.9 : 0.94}
-              stroke={isArena ? '#86B3A5' : '#B8D4C3'}
-              strokeWidth="1"
+              fill={isArena ? '#1E322E' : '#FFFFFF'}
+              fillOpacity={isArena ? 0.94 : 0.96}
+              stroke={isArena ? '#96C4B6' : '#8EB8A5'}
+              strokeWidth="1.25"
             />
             <text
               x="0"
@@ -384,11 +382,7 @@ export function IslandExplorer({
         ) : (
           <>
             {/* Desktop Island Trail SVG */}
-            <div
-              {...handlers}
-              style={stageStyle}
-              className="diorama-tilt-stage hidden md:block"
-            >
+            <div className="hidden md:block">
               <svg
                 viewBox={`0 0 ${desktopLayout.viewBox.width} ${desktopLayout.viewBox.height}`}
                 role="img"

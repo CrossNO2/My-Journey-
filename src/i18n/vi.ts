@@ -143,6 +143,8 @@ export const VI = {
   dioramaControls: {
     keyboardHint: 'WASD di chuyển · Giữ Space bay · E mở cột mốc · C gọi ánh sáng',
     interactPrompt: 'Mở cột mốc',
+    portalPrefix: 'Sang:',
+    teleportPrompt: 'Dịch chuyển tới',
     jumpGlide: 'Nhảy / Bay',
     callLight: 'Gọi',
     callLightAria: 'Gọi ánh sáng (phím C)',

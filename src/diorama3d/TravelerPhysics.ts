@@ -3,6 +3,7 @@ import { ISLAND_TOPOLOGY, resolveGroundHeight } from '../data/worldTopology';
 import { emitNearbyMilestone, travelerLiveState } from '../store/travelerBridge';
 import type { IslandId } from '../types/journey';
 import { proceduralSfx } from '../utils/proceduralSfx';
+import type { TeleportPortal } from './sceneBuilder';
 import type { SkyTraveler, TravelerAnimState } from './SkyTraveler';
 import type { BuiltStructure } from './StructureFactory';
 
@@ -35,6 +36,8 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
 
 export interface TravelerPhysicsOptions {
   onInteract: (milestoneId: string) => void;
+  onTeleport?: (toIsland: IslandId) => void;
+  onNearbyPortalChange?: (portal: TeleportPortal | null) => void;
   onCall?: () => void;
 }
 
@@ -49,6 +52,8 @@ export class TravelerPhysics {
 
   private readonly keysDown = new Set<string>();
   private readonly onInteract: (milestoneId: string) => void;
+  private readonly onTeleport?: (toIsland: IslandId) => void;
+  private readonly onNearbyPortalChange?: (portal: TeleportPortal | null) => void;
   private readonly onCall?: () => void;
 
   private prevJumpHeld = false;
@@ -56,8 +61,11 @@ export class TravelerPhysics {
   private wasOnGround = true;
   private wasGliding = false;
   private waterRippleCooldown = 0;
+  private footstepDustCooldown = 0;
+  private footstepSide = 1;
   private autoNavTarget: THREE.Vector3 | null = null;
   private lastNearestId: string | null = null;
+  private lastNearbyPortal: TeleportPortal | null = null;
 
   // Scratch vectors
   private readonly camForward = new THREE.Vector3();
@@ -67,6 +75,8 @@ export class TravelerPhysics {
 
   constructor(options: TravelerPhysicsOptions) {
     this.onInteract = options.onInteract;
+    this.onTeleport = options.onTeleport;
+    this.onNearbyPortalChange = options.onNearbyPortalChange;
     this.onCall = options.onCall;
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -87,8 +97,12 @@ export class TravelerPhysics {
     }
     this.keysDown.add(code);
 
-    if (code === 'KeyE' && !e.repeat && this.lastNearestId !== null) {
-      this.onInteract(this.lastNearestId);
+    if (code === 'KeyE' && !e.repeat) {
+      if (this.lastNearbyPortal !== null) {
+        this.onTeleport?.(this.lastNearbyPortal.toIsland);
+      } else if (this.lastNearestId !== null) {
+        this.onInteract(this.lastNearestId);
+      }
     } else if (code === 'KeyC' && !e.repeat) {
       this.onCall?.();
     }
@@ -159,11 +173,17 @@ export class TravelerPhysics {
     traveler: SkyTraveler,
     structures: Map<string, BuiltStructure>,
     activeIslandId: IslandId | null,
+    portals: TeleportPortal[] = [],
   ): void {
     if (activeIslandId === null) {
       if (this.lastNearestId !== null) {
         this.lastNearestId = null;
         emitNearbyMilestone(null);
+      }
+      if (this.lastNearbyPortal !== null) {
+        this.lastNearbyPortal.setGlow(0);
+        this.lastNearbyPortal = null;
+        this.onNearbyPortalChange?.(null);
       }
       proceduralSfx.updateFlightWind(false, 0, 0);
       return;
@@ -235,12 +255,14 @@ export class TravelerPhysics {
     }
 
     // 3. Jump & Glide vertical physics
+    let jumpedThisFrame = false;
     if (this.onGround) {
       this.glideFuel = MAX_GLIDE_UPDRAFT_FUEL;
       this.isGliding = false;
       if (jumpJustPressed) {
         this.velocity.y = JUMP_IMPULSE;
         this.onGround = false;
+        jumpedThisFrame = true;
       }
     } else {
       if (jumpHeld) {
@@ -352,11 +374,41 @@ export class TravelerPhysics {
       this.yaw = dampAngle(this.yaw, targetYaw, 12, dt);
     }
 
-    // 8. Animation state, landing squash/ripples, flight wind SFX & SkyTraveler update
+    // 8. Animation state, landing squash/ripples, light-dust footsteps, flight wind SFX & SkyTraveler update
+    if (jumpedThisFrame) {
+      traveler.triggerJumpDust(groundProbe.groundY, groundProbe.isWater);
+      this.footstepDustCooldown = 0.16;
+    }
+
     const landedThisFrame = this.onGround && !this.wasOnGround;
     if (landedThisFrame) {
       traveler.triggerLanding(ground.groundY, ground.isWater);
       this.waterRippleCooldown = 0.18;
+      this.footstepDustCooldown = 0.14;
+    }
+
+    if (this.onGround && horizSpeed > 0.85) {
+      this.footstepDustCooldown -= dt;
+      if (this.footstepDustCooldown <= 0) {
+        const sinY = Math.sin(this.yaw);
+        const cosY = Math.cos(this.yaw);
+        this.footstepSide = -this.footstepSide;
+        const backX = this.position.x - sinY * 0.18 + cosY * 0.08 * this.footstepSide;
+        const backZ = this.position.z - cosY * 0.18 - sinY * 0.08 * this.footstepSide;
+        traveler.emitDustMote(
+          backX,
+          ground.groundY,
+          backZ,
+          -sinY * 0.45 + cosY * 0.18 * this.footstepSide,
+          0.55 + Math.min(0.35, horizSpeed * 0.05),
+          -cosY * 0.45 - sinY * 0.18 * this.footstepSide,
+          ground.isWater,
+          ground.isWater ? 0.88 : 0.82,
+        );
+        this.footstepDustCooldown = ground.isWater ? 0.14 : 0.17;
+      }
+    } else {
+      this.footstepDustCooldown = 0;
     }
 
     if (this.onGround && ground.isWater && horizSpeed > 0.6) {
@@ -422,6 +474,43 @@ export class TravelerPhysics {
       this.lastNearestId = nearestId;
       emitNearbyMilestone(nearestId);
       if (nearestId !== null) {
+        proceduralSfx.unlock();
+        proceduralSfx.playProximityChime();
+      }
+    }
+
+    // 9b. Teleport portal proximity detection & glow
+    let nearestPortal: TeleportPortal | null = null;
+    let nearestPortalDist = Infinity;
+    for (let i = 0; i < portals.length; i += 1) {
+      const portal = portals[i];
+      if (portal.fromIsland !== this.currentIslandId) {
+        portal.setGlow(0);
+        continue;
+      }
+      if (Math.abs(this.position.y - portal.worldPos.y) > 2.6) {
+        portal.setGlow(0);
+        continue;
+      }
+      const dist = Math.hypot(
+        this.position.x - portal.worldPos.x,
+        this.position.z - portal.worldPos.z,
+      );
+      if (dist <= portal.interactRadius && dist < nearestPortalDist) {
+        nearestPortalDist = dist;
+        nearestPortal = portal;
+      }
+    }
+    for (let i = 0; i < portals.length; i += 1) {
+      const portal = portals[i];
+      if (portal.fromIsland === this.currentIslandId) {
+        portal.setGlow(portal === nearestPortal ? 1 : 0);
+      }
+    }
+    if (nearestPortal !== this.lastNearbyPortal) {
+      this.lastNearbyPortal = nearestPortal;
+      this.onNearbyPortalChange?.(nearestPortal);
+      if (nearestPortal !== null) {
         proceduralSfx.unlock();
         proceduralSfx.playProximityChime();
       }

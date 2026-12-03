@@ -198,11 +198,31 @@ export function createWaterMaterial(
         float foam = clamp((innerFoam + concentricRings * 0.75) * foamMaskScale, 0.0, 1.0);
         waterColor = mix(waterColor, uFoamColor, foam * 0.78);
 
+        // Soft animated water caustics in shallow coastal bands around each island
+        float shallowBand =
+          (1.0 - smoothstep(0.0, 9.5, max(minShoreDist, 0.0))) *
+          smoothstep(-1.4, 0.2, minShoreDist) *
+          foamMaskScale;
+        vec2 cUv1 = p * 0.85 + vec2(uTime * 0.22, -uTime * 0.17);
+        vec2 cUv2 = p * 1.15 + vec2(-uTime * 0.19, uTime * 0.24);
+        float c1 = abs(sin(cUv1.x + sin(cUv1.y * 1.4)) * cos(cUv1.y + cos(cUv1.x * 1.3)));
+        float c2 = abs(sin(cUv2.x * 1.2 - cos(cUv2.y)) * cos(cUv2.y * 1.1 + sin(cUv2.x)));
+        float caustics = pow(1.0 - clamp(min(c1, c2), 0.0, 1.0), 3.2);
+        waterColor += vec3(1.0, 0.96, 0.88) * caustics * shallowBand * 0.34;
+
         // Warm #FFF3D6 sun specular path
         vec3 H = normalize(L + V);
         float specTight = pow(max(dot(N, H), 0.0), 160.0);
         float specPath = pow(max(dot(N, H), 0.0), 20.0) * 0.20;
         waterColor += uSunGlintColor * (specTight * 1.55 + specPath);
+
+        // Delicate twinkling sunlight sparkles (#FFF8E7) across wave crests
+        float glintCorridor = smoothstep(0.18, 0.88, max(dot(N, H), 0.0));
+        float sparkA = sin(p.x * 4.7 + uTime * 2.9 + sin(p.y * 3.1 - uTime * 1.8));
+        float sparkB = cos(p.y * 5.3 - uTime * 3.3 + cos(p.x * 2.9 + uTime * 2.1));
+        float sparkle = smoothstep(0.84, 0.985, sparkA * sparkB) * (0.25 + 0.75 * glintCorridor);
+        float nearMask = 1.0 - smoothstep(25.0, 95.0, vFogDepth);
+        waterColor += vec3(1.0, 0.9725, 0.9059) * sparkle * nearMask * 0.85;
 
         // Sync with scene FogExp2
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
@@ -443,6 +463,81 @@ export function applyFresnelRimLight(
 }
 
 /**
+ * Stylized Wind-Swaying Meadow Grass Material:
+ * Uses MeshStandardMaterial + onBeforeCompile driven by uTime and a position.y
+ * height mask, with per-instance world-space phase variation and optional Fresnel rim light.
+ */
+export function createWindGrassMaterial(
+  rimUniforms?: RimLightUniforms,
+  strength = 0.34,
+): THREE.MeshStandardMaterial {
+  const timeUniform = { value: 0 };
+  const strengthStr = strength.toFixed(3);
+  const material = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.78,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+    flatShading: true,
+  });
+
+  material.userData.uTime = timeUniform;
+  material.customProgramCacheKey = () =>
+    rimUniforms ? `wind-grass-rim-v1-${strengthStr}` : 'wind-grass-v1';
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    if (rimUniforms) {
+      shader.uniforms.uRimColor = rimUniforms.uRimColor;
+      shader.uniforms.uSunDir = rimUniforms.uSunDir;
+    }
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        ${rimUniforms ? 'uniform vec3 uSunDir;\nvarying vec3 vRimSunViewDir;' : ''}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float grassHeightMask = clamp(position.y / 0.36, 0.0, 1.0);
+        float swayPhase = position.x * 1.7 + position.z * 1.3;
+        #ifdef USE_INSTANCING
+          swayPhase += instanceMatrix[3][0] * 0.85 + instanceMatrix[3][2] * 0.75;
+        #endif
+        float windGust = sin(uTime * 2.3 + swayPhase) * 0.11 + cos(uTime * 3.7 + swayPhase * 1.6) * 0.04;
+        float heightWeight = grassHeightMask * grassHeightMask;
+        transformed.x += windGust * heightWeight;
+        transformed.z += cos(uTime * 1.9 + swayPhase * 0.9) * 0.065 * heightWeight;
+        ${rimUniforms ? 'vRimSunViewDir = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);' : ''}`,
+      );
+
+    if (rimUniforms) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform vec3 uRimColor;
+          varying vec3 vRimSunViewDir;`,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `vec3 rimViewDir = normalize(vViewPosition);
+          float rimNdotV = clamp(dot(normal, rimViewDir), 0.0, 1.0);
+          float rimFresnel = pow(1.0 - rimNdotV, 3.0);
+          float rimSunBias = 0.35 + 0.65 * clamp(dot(normal, normalize(vRimSunViewDir)) * 0.5 + 0.5, 0.0, 1.0);
+          outgoingLight += uRimColor * (rimFresnel * rimSunBias * ${strengthStr});
+          #include <opaque_fragment>`,
+        );
+    }
+  };
+
+  return material;
+}
+
+/**
  * Twinkling Starfield ShaderMaterial for the sky hemisphere during twilight-night.
  */
 export function createStarsMaterial(): THREE.ShaderMaterial {
@@ -550,6 +645,61 @@ export function createAuroraMaterial(): THREE.ShaderMaterial {
 
         float alpha = hMask * vMask * folds * 0.52 * uOpacity;
         gl_FragColor = vec4(col * 1.15, alpha);
+      }
+    `,
+  });
+}
+
+/**
+ * Swirling translucent sage-gold-cyan energy vortex shader for Island-to-Island Teleport Portals.
+ */
+export function createPortalVortexMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uGlow: { value: 0 },
+      uSageColor: { value: new THREE.Color('#6EE7B7') },
+      uCyanColor: { value: new THREE.Color('#5EEAD4') },
+      uGoldColor: { value: new THREE.Color('#FFE89E') },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uGlow;
+      uniform vec3 uSageColor;
+      uniform vec3 uCyanColor;
+      uniform vec3 uGoldColor;
+
+      varying vec2 vUv;
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+
+        float angle = atan(p.y, p.x);
+        float swirl = sin(angle * 4.0 - r * 10.0 + uTime * 3.4) * 0.5 + 0.5;
+        float ripple = sin(r * 16.0 - uTime * 4.2 + swirl * 2.0) * 0.5 + 0.5;
+
+        float coreMask = smoothstep(1.0, 0.18, r);
+        float rimRing = smoothstep(0.55, 0.88, r) * (1.0 - smoothstep(0.88, 1.0, r));
+
+        vec3 col = mix(uSageColor, uCyanColor, swirl);
+        col = mix(col, uGoldColor, clamp(ripple * 0.55 + rimRing * 0.8 + uGlow * 0.45, 0.0, 1.0));
+
+        float boost = 1.0 + uGlow * 0.85;
+        float alpha = (coreMask * (0.42 + 0.36 * swirl) + rimRing * 0.55) * (0.72 + uGlow * 0.28);
+        gl_FragColor = vec4(col * boost, clamp(alpha, 0.0, 0.96));
       }
     `,
   });

@@ -1,18 +1,28 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { CircleDot, Sparkles, Wind } from 'lucide-react';
+import { CircleDot, Compass, Sparkles, Wind } from 'lucide-react';
+import { WORLD_ISLANDS } from '../data/worldGeometry';
 import { VI } from '../i18n/vi';
 import { travelerLiveState } from '../store/travelerBridge';
-import type { Milestone } from '../types/journey';
+import type { IslandId, Milestone } from '../types/journey';
+import type { TeleportPortal } from './sceneBuilder';
 
 export interface MobileControlsProps {
   nearbyMilestone: Milestone | null;
+  nearbyPortal?: TeleportPortal | null;
   onInteract: (milestone: Milestone) => void;
+  onTeleport?: (toIsland: IslandId) => void;
   onCall: () => void;
 }
 
 const JOYSTICK_MAX_RADIUS = 34;
 
-export function MobileControls({ nearbyMilestone, onInteract, onCall }: MobileControlsProps) {
+export function MobileControls({
+  nearbyMilestone,
+  nearbyPortal = null,
+  onInteract,
+  onTeleport,
+  onCall,
+}: MobileControlsProps) {
   const padRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const joyPointerIdRef = useRef<number | null>(null);
@@ -108,6 +118,9 @@ export function MobileControls({ nearbyMilestone, onInteract, onCall }: MobileCo
   const nearbyTitle = nearbyMilestone
     ? nearbyMilestone.shortLabel ?? nearbyMilestone.title
     : '';
+  const nearbyPortalLabel = nearbyPortal
+    ? WORLD_ISLANDS[nearbyPortal.toIsland].label
+    : '';
 
   return (
     <>
@@ -133,9 +146,20 @@ export function MobileControls({ nearbyMilestone, onInteract, onCall }: MobileCo
           />
         </div>
 
-        {/* Right Action Stack: Contextual Interact + Jump/Glide */}
+        {/* Right Action Stack: Contextual Teleport / Interact + Jump/Glide */}
         <div className="pointer-events-none flex flex-col items-end gap-2">
-          {nearbyMilestone && (
+          {nearbyPortal && onTeleport ? (
+            <button
+              type="button"
+              onClick={() => onTeleport(nearbyPortal.toIsland)}
+              className="pointer-events-auto inline-flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full border border-[#6EE7B7]/85 bg-[#1D322E]/92 px-3 py-1.5 text-xs font-bold text-[#6EE7B7] shadow-lg backdrop-blur-md active:scale-95"
+            >
+              <Compass className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {VI.dioramaControls.teleportPrompt}: {nearbyPortalLabel}
+              </span>
+            </button>
+          ) : nearbyMilestone ? (
             <button
               type="button"
               onClick={() => onInteract(nearbyMilestone)}
@@ -146,7 +170,7 @@ export function MobileControls({ nearbyMilestone, onInteract, onCall }: MobileCo
                 {VI.dioramaControls.interactPrompt}: {nearbyTitle}
               </span>
             </button>
-          )}
+          ) : null}
 
           <div className="pointer-events-none flex items-end gap-2.5">
             <button
@@ -199,7 +223,20 @@ export function MobileControls({ nearbyMilestone, onInteract, onCall }: MobileCo
           <span>{VI.dioramaControls.keyboardHint}</span>
         </div>
 
-        {nearbyMilestone && (
+        {nearbyPortal && onTeleport ? (
+          <button
+            type="button"
+            onClick={() => onTeleport(nearbyPortal.toIsland)}
+            className="pointer-events-auto inline-flex max-w-[280px] cursor-pointer items-center gap-1.5 rounded-full border border-[#6EE7B7]/80 bg-[#1D322E]/92 px-3.5 py-1.5 text-xs font-bold text-[#6EE7B7] shadow-lg backdrop-blur-md transition-colors hover:bg-[#27443F]"
+          >
+            <span className="rounded bg-[#6EE7B7]/20 px-1.5 py-0.5 text-[10px] font-extrabold text-[#6EE7B7]">
+              E
+            </span>
+            <span className="truncate">
+              {VI.dioramaControls.teleportPrompt}: {nearbyPortalLabel}
+            </span>
+          </button>
+        ) : nearbyMilestone ? (
           <button
             type="button"
             onClick={() => onInteract(nearbyMilestone)}
@@ -212,7 +249,7 @@ export function MobileControls({ nearbyMilestone, onInteract, onCall }: MobileCo
               {VI.dioramaControls.interactPrompt}: {nearbyTitle}
             </span>
           </button>
-        )}
+        ) : null}
       </div>
     </>
   );

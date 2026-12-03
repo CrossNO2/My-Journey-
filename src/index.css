@@ -76,11 +76,11 @@
 @keyframes islandEnter {
   from {
     opacity: 0;
-    transform: perspective(1200px) scale(0.955) translateY(14px);
+    transform: scale(0.97) translateY(12px);
   }
   to {
     opacity: 1;
-    transform: perspective(1200px) scale(1) translateY(0);
+    transform: none;
   }
 }
 
