@@ -4,7 +4,6 @@ import {
   type ResolvedSkyPreset,
   type SkyTimePreset,
 } from '../store/skyPresetStore';
-import { DIORAMA_PALETTE } from './palette';
 import {
   createAuroraMaterial,
   createStarsMaterial,
@@ -21,6 +20,7 @@ interface SkyPresetConfig {
   sunHalo: THREE.Color;
   cloudLit: THREE.Color;
   fog: THREE.Color;
+  fogDensity: number;
   waterDeep: THREE.Color;
   waterMid: THREE.Color;
   waterSkyReflect: THREE.Color;
@@ -41,79 +41,82 @@ interface SkyPresetConfig {
 
 const SKY_PRESETS: Record<ResolvedSkyPreset, SkyPresetConfig> = {
   sunset: {
-    skyZenith: new THREE.Color(DIORAMA_PALETTE.skyZenith),
-    skyMid: new THREE.Color(DIORAMA_PALETTE.skyMid),
-    skyHorizon: new THREE.Color(DIORAMA_PALETTE.skyHorizon),
-    sunCore: new THREE.Color(DIORAMA_PALETTE.sunCore),
-    sunHalo: new THREE.Color(DIORAMA_PALETTE.sunHalo),
-    cloudLit: new THREE.Color(DIORAMA_PALETTE.cloudLit),
-    fog: new THREE.Color(DIORAMA_PALETTE.fog),
-    waterDeep: new THREE.Color(DIORAMA_PALETTE.waterDeep),
-    waterMid: new THREE.Color(DIORAMA_PALETTE.waterMid),
-    waterSkyReflect: new THREE.Color(DIORAMA_PALETTE.waterSkyReflect),
-    waterSunGlint: new THREE.Color(DIORAMA_PALETTE.waterSunGlint),
-    waterShoreFoam: new THREE.Color(DIORAMA_PALETTE.waterShoreFoam),
-    sunLightColor: new THREE.Color(DIORAMA_PALETTE.sunLight),
-    sunLightIntensity: 2.25,
-    hemiSkyColor: new THREE.Color(DIORAMA_PALETTE.hemiSky),
-    hemiGroundColor: new THREE.Color(DIORAMA_PALETTE.hemiGround),
-    hemiIntensity: 1.05,
-    rimLightColor: new THREE.Color(DIORAMA_PALETTE.rimLight),
-    rimIntensity: 0.8,
+    skyZenith: new THREE.Color('#584C7C'),
+    skyMid: new THREE.Color('#C87E99'),
+    skyHorizon: new THREE.Color('#F6B89A'),
+    sunCore: new THREE.Color('#FFF6DC'),
+    sunHalo: new THREE.Color('#FFC994'),
+    cloudLit: new THREE.Color('#FFF1DE'),
+    fog: new THREE.Color('#E0A89E'),
+    fogDensity: 0.0038,
+    waterDeep: new THREE.Color('#3F406B'),
+    waterMid: new THREE.Color('#7C6A94'),
+    waterSkyReflect: new THREE.Color('#E5A8A4'),
+    waterSunGlint: new THREE.Color('#FFE5A3'),
+    waterShoreFoam: new THREE.Color('#FFEFE4'),
+    sunLightColor: new THREE.Color('#FFE2B5'),
+    sunLightIntensity: 2.45,
+    hemiSkyColor: new THREE.Color('#E8B4BC'),
+    hemiGroundColor: new THREE.Color('#3C4B26'),
+    hemiIntensity: 0.85,
+    rimLightColor: new THREE.Color('#FFD09B'),
+    rimIntensity: 1.05,
     sunDir: new THREE.Vector3(28, 42, 24).normalize(),
     starOpacity: 0,
     auroraOpacity: 0,
     sunbeamOpacityScale: 1.0,
   },
   dawn: {
-    skyZenith: new THREE.Color('#5C8F8E'),
-    skyMid: new THREE.Color('#A7D3C5'),
-    skyHorizon: new THREE.Color('#FBF2DE'),
+    skyZenith: new THREE.Color('#3A768C'),
+    skyMid: new THREE.Color('#85C5C4'),
+    skyHorizon: new THREE.Color('#FBE6BE'),
     sunCore: new THREE.Color('#FFF9E6'),
-    sunHalo: new THREE.Color('#FFEBC2'),
-    cloudLit: new THREE.Color('#FFFDF5'),
-    fog: new THREE.Color('#FBF2DE'),
-    waterDeep: new THREE.Color('#588382'),
-    waterMid: new THREE.Color('#8EBAB3'),
-    waterSkyReflect: new THREE.Color('#CFE5DA'),
-    waterSunGlint: new THREE.Color('#FFF9E6'),
-    waterShoreFoam: new THREE.Color('#FBF7EE'),
-    sunLightColor: new THREE.Color('#FFF9E6'),
-    sunLightIntensity: 2.15,
-    hemiSkyColor: new THREE.Color('#BFE0D4'),
-    hemiGroundColor: new THREE.Color('#586E42'),
-    hemiIntensity: 1.1,
-    rimLightColor: new THREE.Color('#FFF4D2'),
-    rimIntensity: 0.85,
+    sunHalo: new THREE.Color('#FFE4A8'),
+    cloudLit: new THREE.Color('#FFFBF0'),
+    fog: new THREE.Color('#EEDBBF'),
+    fogDensity: 0.0038,
+    waterDeep: new THREE.Color('#2E6173'),
+    waterMid: new THREE.Color('#65A4A6'),
+    waterSkyReflect: new THREE.Color('#C5E5DF'),
+    waterSunGlint: new THREE.Color('#FFF5CC'),
+    waterShoreFoam: new THREE.Color('#FAF4E8'),
+    sunLightColor: new THREE.Color('#FFF5D6'),
+    sunLightIntensity: 2.35,
+    hemiSkyColor: new THREE.Color('#BFE4DB'),
+    hemiGroundColor: new THREE.Color('#485E34'),
+    hemiIntensity: 0.90,
+    rimLightColor: new THREE.Color('#FFF0C2'),
+    rimIntensity: 0.95,
     sunDir: new THREE.Vector3(-26, 34, 24).normalize(),
     starOpacity: 0,
     auroraOpacity: 0,
     sunbeamOpacityScale: 0.95,
   },
   'twilight-night': {
-    skyZenith: new THREE.Color('#1D2240'),
-    skyMid: new THREE.Color('#393B68'),
-    skyHorizon: new THREE.Color('#645C84'),
-    sunCore: new THREE.Color('#D6E2FF'),
-    sunHalo: new THREE.Color('#8FA5E6'),
-    cloudLit: new THREE.Color('#9AA5CC'),
-    fog: new THREE.Color('#565076'),
-    waterDeep: new THREE.Color('#1B203B'),
-    waterMid: new THREE.Color('#343860'),
-    waterSkyReflect: new THREE.Color('#5B5882'),
-    waterSunGlint: new THREE.Color('#D6E2FF'),
-    waterShoreFoam: new THREE.Color('#9FAAD0'),
-    sunLightColor: new THREE.Color('#D6E2FF'),
-    sunLightIntensity: 1.3,
-    hemiSkyColor: new THREE.Color('#5B659C'),
-    hemiGroundColor: new THREE.Color('#24293D'),
-    hemiIntensity: 0.82,
-    rimLightColor: new THREE.Color('#9EC5FF'),
-    rimIntensity: 1.05,
+    skyZenith: new THREE.Color('#090E24'),
+    skyMid: new THREE.Color('#162044'),
+    skyHorizon: new THREE.Color('#2B3560'),
+    sunCore: new THREE.Color('#DCE8FF'),
+    sunHalo: new THREE.Color('#7D9FE8'),
+    cloudLit: new THREE.Color('#4C5B8A'),
+    fog: new THREE.Color('#1F284C'),
+    fogDensity: 0.0034,
+    waterDeep: new THREE.Color('#080D20'),
+    waterMid: new THREE.Color('#152042'),
+    waterSkyReflect: new THREE.Color('#2C3A6B'),
+    waterSunGlint: new THREE.Color('#BFD6FF'),
+    waterShoreFoam: new THREE.Color('#6D82B8'),
+    sunLightColor: new THREE.Color('#B6CEFF'),
+    sunLightIntensity: 0.85,
+    hemiSkyColor: new THREE.Color('#2E3E72'),
+    hemiGroundColor: new THREE.Color('#141928'),
+    hemiIntensity: 0.48,
+    rimLightColor: new THREE.Color('#7FB2FF'),
+    rimIntensity: 1.15,
     sunDir: new THREE.Vector3(-20, 38, 18).normalize(),
     starOpacity: 1.0,
     auroraOpacity: 1.0,
-    sunbeamOpacityScale: 0.28,
+    sunbeamOpacityScale: 0.22,
   },
 };
 
@@ -130,6 +133,8 @@ export interface SkyAtmosphereWorldBindings {
   starsMat: THREE.ShaderMaterial;
   auroraMat: THREE.ShaderMaterial;
   cloudMat?: THREE.MeshStandardMaterial;
+  puffMat?: THREE.MeshStandardMaterial;
+  distantCloudMats?: THREE.MeshBasicMaterial[];
 }
 
 export interface SkyAtmosphereLights {
@@ -213,12 +218,23 @@ export class SkyAtmosphere {
     (waterU.uSunGlintColor.value as THREE.Color).copy(cfg.waterSunGlint);
     (waterU.uFoamColor.value as THREE.Color).copy(cfg.waterShoreFoam);
     (waterU.uFogColor.value as THREE.Color).copy(cfg.fog);
+    waterU.uFogDensity.value = cfg.fogDensity;
     (waterU.uSunDir.value as THREE.Vector3).copy(this.currentSunDir);
 
     bindings.starsMat.uniforms.uOpacity.value = this.currentStarOpacity;
     bindings.auroraMat.uniforms.uOpacity.value = this.currentAuroraOpacity;
     if (bindings.cloudMat) {
       bindings.cloudMat.color.copy(cfg.cloudLit);
+      bindings.cloudMat.emissive.copy(cfg.skyMid);
+    }
+    if (bindings.puffMat) {
+      bindings.puffMat.color.copy(cfg.cloudLit);
+      bindings.puffMat.emissive.copy(cfg.skyMid);
+    }
+    if (bindings.distantCloudMats) {
+      for (let i = 0; i < bindings.distantCloudMats.length; i += 1) {
+        bindings.distantCloudMats[i].color.copy(cfg.cloudLit);
+      }
     }
     for (let i = 0; i < bindings.sunbeamEntries.length; i += 1) {
       const entry = bindings.sunbeamEntries[i];
@@ -286,6 +302,7 @@ export class SkyAtmosphere {
     }
     if (scene.fog instanceof THREE.FogExp2) {
       dampColor(scene.fog.color, cfg.fog, lambda, dt);
+      scene.fog.density = THREE.MathUtils.damp(scene.fog.density, cfg.fogDensity, lambda, dt);
     }
 
     // Smoothly damp star & aurora opacity
@@ -329,6 +346,12 @@ export class SkyAtmosphere {
     dampColor(waterU.uSunGlintColor.value as THREE.Color, cfg.waterSunGlint, lambda, dt);
     dampColor(waterU.uFoamColor.value as THREE.Color, cfg.waterShoreFoam, lambda, dt);
     dampColor(waterU.uFogColor.value as THREE.Color, cfg.fog, lambda, dt);
+    waterU.uFogDensity.value = THREE.MathUtils.damp(
+      waterU.uFogDensity.value as number,
+      cfg.fogDensity,
+      lambda,
+      dt,
+    );
     (waterU.uSunDir.value as THREE.Vector3).copy(this.currentSunDir);
 
     this.bindings.starsMat.uniforms.uTime.value = elapsed;
@@ -339,6 +362,16 @@ export class SkyAtmosphere {
 
     if (this.bindings.cloudMat) {
       dampColor(this.bindings.cloudMat.color, cfg.cloudLit, lambda, dt);
+      dampColor(this.bindings.cloudMat.emissive, cfg.skyMid, lambda, dt);
+    }
+    if (this.bindings.puffMat) {
+      dampColor(this.bindings.puffMat.color, cfg.cloudLit, lambda, dt);
+      dampColor(this.bindings.puffMat.emissive, cfg.skyMid, lambda, dt);
+    }
+    if (this.bindings.distantCloudMats) {
+      for (let i = 0; i < this.bindings.distantCloudMats.length; i += 1) {
+        dampColor(this.bindings.distantCloudMats[i].color, cfg.cloudLit, lambda, dt);
+      }
     }
 
     for (let i = 0; i < this.bindings.sunbeamEntries.length; i += 1) {

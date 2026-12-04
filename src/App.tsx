@@ -423,6 +423,7 @@ export default function App() {
   return (
     <div className="min-h-screen overflow-x-hidden pb-12 text-[#233834]">
       <div
+        data-zen-active={isZenActive ? 'true' : 'false'}
         className={
           isZenActive
             ? 'pointer-events-none opacity-0 transition-opacity duration-300 [&_*]:pointer-events-none'

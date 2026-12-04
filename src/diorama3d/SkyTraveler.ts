@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { applyFresnelRimLight, type RimLightUniforms } from './shaders';
 
 export type TravelerAnimState = 'IDLE' | 'RUN' | 'JUMP' | 'GLIDE' | 'LAND';
+export type TravelerEmote = 'wave' | 'sit' | 'spin' | 'bow';
 
 const TRAIL_POINTS = 24;
 const CAPE_WIDTH = 0.96;
@@ -78,6 +79,9 @@ export class SkyTraveler {
   private squashTimer = 0;
   private callTimer = 0;
   private starPulseTimer = 0;
+  private starBoostTimer = 0;
+  private activeEmote: TravelerEmote | null = null;
+  private emoteElapsed = 0;
   private trailInit = false;
 
   // Idle life procedural state (zero per-frame allocations)
@@ -573,6 +577,33 @@ export class SkyTraveler {
     slot.mesh.visible = true;
   }
 
+  public triggerStarBoost(): void {
+    this.starBoostTimer = 4.0;
+    this.starPulseTimer = Math.max(this.starPulseTimer, STAR_PULSE_DURATION);
+  }
+
+  public triggerEmote(emote: TravelerEmote): TravelerEmote | null {
+    if (emote === 'sit' && this.activeEmote === 'sit') {
+      this.activeEmote = null;
+      this.emoteElapsed = 0;
+      return null;
+    }
+    this.activeEmote = emote;
+    this.emoteElapsed = 0;
+    return this.activeEmote;
+  }
+
+  public cancelEmote(): boolean {
+    if (this.activeEmote === null) return false;
+    this.activeEmote = null;
+    this.emoteElapsed = 0;
+    return true;
+  }
+
+  public getActiveEmote(): TravelerEmote | null {
+    return this.activeEmote;
+  }
+
   public triggerCall(): void {
     this.callTimer = CALL_SPHERE_DURATION;
     this.starPulseTimer = STAR_PULSE_DURATION;
@@ -693,6 +724,18 @@ export class SkyTraveler {
         this.callSphereMat.opacity = 0;
       }
     }
+    if (this.starBoostTimer > 0) {
+      this.starBoostTimer = Math.max(0, this.starBoostTimer - dt);
+      const shimmer = 0.44 + Math.sin(elapsed * 9.0) * 0.16;
+      this.capeMesh.material.emissiveIntensity = shimmer;
+    } else {
+      this.capeMesh.material.emissiveIntensity = THREE.MathUtils.damp(
+        this.capeMesh.material.emissiveIntensity,
+        0.2,
+        6,
+        dt,
+      );
+    }
     if (this.starPulseTimer > 0) {
       this.starPulseTimer = Math.max(0, this.starPulseTimer - dt);
       const pulse = Math.sin((this.starPulseTimer / STAR_PULSE_DURATION) * Math.PI);
@@ -748,8 +791,25 @@ export class SkyTraveler {
     const activeState: TravelerAnimState =
       this.landTimer > 0 && this.state === 'IDLE' ? 'LAND' : this.state;
 
+    if (activeState !== 'IDLE' && this.activeEmote !== null) {
+      this.activeEmote = null;
+      this.emoteElapsed = 0;
+    }
+
+    if (this.activeEmote !== null) {
+      this.emoteElapsed += dt;
+      if (this.activeEmote === 'wave' && this.emoteElapsed >= 1.7) {
+        this.activeEmote = null;
+      } else if (this.activeEmote === 'spin' && this.emoteElapsed >= 1.4) {
+        this.activeEmote = null;
+      } else if (this.activeEmote === 'bow' && this.emoteElapsed >= 1.8) {
+        this.activeEmote = null;
+      }
+    }
+
     // Idle Traveler Life tracking (>2s IDLE triggers breathing, look-around, cape sway & stretch)
-    const isDeepIdleReady = activeState === 'IDLE' && !isGliding && horizontalSpeed < 0.15;
+    const isDeepIdleReady =
+      activeState === 'IDLE' && !isGliding && horizontalSpeed < 0.15 && this.activeEmote === null;
     if (isDeepIdleReady) {
       this.idleTime += dt;
     } else {
@@ -825,14 +885,20 @@ export class SkyTraveler {
     this.headGroup.rotation.z = -this.headLookCurrentYaw * 0.12 * this.idleLifeBlend;
     this.headGroup.rotation.x = -stretchLift * 0.14;
 
-    // Wing spread 0 -> 1 when gliding (or soft stretch lift when deep idle)
-    const targetWingSpread =
+    // Wing spread 0 -> 1 when gliding (or soft stretch lift / emote flare)
+    let targetWingSpread =
       isGliding || activeState === 'GLIDE' ? 1 : stretchLift * 0.34;
+    if (this.activeEmote === 'spin') {
+      targetWingSpread = Math.sin(Math.min(1, this.emoteElapsed / 1.4) * Math.PI) * 0.72;
+    } else if (this.activeEmote === 'wave') {
+      targetWingSpread = 0.28 + Math.sin(this.emoteElapsed * 9.5) * 0.12;
+    }
     this.wingSpread = THREE.MathUtils.damp(this.wingSpread, targetWingSpread, 7.5, dt);
 
     // Body pose targets
     let targetBodyY = 0;
     let targetBodyPitch = 0;
+    let targetBodyYaw = 0;
     let targetScaleY = 1;
     let targetScaleXZ = 1;
     let targetCapePitch = 0.16;
@@ -847,6 +913,34 @@ export class SkyTraveler {
         Math.sin(elapsed * 1.8) * (0.04 + 0.045 * this.idleLifeBlend) +
         Math.cos(elapsed * 1.15) * 0.025 * this.idleLifeBlend +
         stretchLift * 0.34;
+
+      if (this.activeEmote === 'sit') {
+        targetBodyY = -0.3 + Math.sin(elapsed * 1.9) * 0.012;
+        targetBodyPitch = -0.06;
+        targetCapePitch = 0.42 + Math.sin(elapsed * 1.6) * 0.03;
+        leftLegRot = -1.28;
+        rightLegRot = -1.28;
+      } else if (this.activeEmote === 'wave') {
+        const waveEnv = Math.sin(Math.min(1, this.emoteElapsed / 1.7) * Math.PI);
+        const waveOsc = Math.sin(this.emoteElapsed * 10.5);
+        targetBodyY = Math.abs(waveOsc) * 0.065 * waveEnv;
+        targetBodyPitch = -0.06 * waveEnv;
+        targetCapePitch = 0.24 + Math.abs(waveOsc) * 0.22 * waveEnv;
+        this.headGroup.rotation.z = waveOsc * 0.24 * waveEnv;
+      } else if (this.activeEmote === 'spin') {
+        const p = Math.min(1, this.emoteElapsed / 1.4);
+        const smoothP = p * p * (3 - 2 * p);
+        targetBodyYaw = smoothP * Math.PI * 2;
+        targetBodyY = Math.sin(p * Math.PI) * 0.16;
+        targetCapePitch = 0.48 * Math.sin(p * Math.PI) + 0.16;
+      } else if (this.activeEmote === 'bow') {
+        const p = Math.min(1, this.emoteElapsed / 1.8);
+        const bowEnv = Math.sin(p * Math.PI);
+        targetBodyPitch = 0.54 * bowEnv;
+        targetBodyY = -0.05 * bowEnv;
+        targetCapePitch = 0.34 * bowEnv + 0.12;
+        this.headGroup.rotation.x = 0.28 * bowEnv;
+      }
     } else if (activeState === 'RUN') {
       this.runCycle += dt * Math.max(7.5, horizontalSpeed * 2.1);
       targetBodyY = Math.abs(Math.sin(this.runCycle)) * 0.065;
@@ -895,6 +989,11 @@ export class SkyTraveler {
       10,
       dt,
     );
+    if (this.activeEmote === 'spin') {
+      this.bodyPivot.rotation.y = targetBodyYaw;
+    } else {
+      this.bodyPivot.rotation.y = THREE.MathUtils.damp(this.bodyPivot.rotation.y, 0, 12, dt);
+    }
     this.bodyPivot.scale.y = THREE.MathUtils.damp(this.bodyPivot.scale.y, targetScaleY, 22, dt);
     const nextScaleXZ = THREE.MathUtils.damp(this.bodyPivot.scale.x, targetScaleXZ, 22, dt);
     this.bodyPivot.scale.x = nextScaleXZ;

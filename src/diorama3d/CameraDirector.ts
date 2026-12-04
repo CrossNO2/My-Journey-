@@ -14,8 +14,8 @@ export interface TimeLapseStop {
   distance?: number;
 }
 
-export const WORLD_OVERVIEW_POS_DESKTOP = new THREE.Vector3(0, 31, 46);
-export const WORLD_OVERVIEW_TARGET = new THREE.Vector3(0, 1.4, -1);
+export const WORLD_OVERVIEW_POS_DESKTOP = new THREE.Vector3(0, 30, 50);
+export const WORLD_OVERVIEW_TARGET = new THREE.Vector3(0, 0.4, -2.5);
 
 export interface OverviewCameraSpec {
   pos: THREE.Vector3;
@@ -62,7 +62,7 @@ export function computeOverviewCamera(
   return { pos, target, fov: vFov, distance };
 }
 
-const MIN_PITCH = THREE.MathUtils.degToRad(12);
+const MIN_PITCH = THREE.MathUtils.degToRad(8);
 const MAX_PITCH = THREE.MathUtils.degToRad(58);
 const MIN_DIST = 6.5;
 const MAX_DIST = 14.0;
@@ -87,8 +87,8 @@ export class CameraDirector {
   private readonly domElement: HTMLElement;
 
   private orbitYaw = 0;
-  private orbitPitch = THREE.MathUtils.degToRad(25);
-  private orbitDistance = 9.5;
+  private orbitPitch = THREE.MathUtils.degToRad(19);
+  private orbitDistance = 8.6;
   private glideDistOffset = 0;
   private flyElapsed = 0;
 
@@ -235,10 +235,10 @@ export class CameraDirector {
 
     // Position camera behind the traveler's facing direction
     this.orbitYaw = travelerYaw + Math.PI;
-    this.orbitPitch = THREE.MathUtils.degToRad(24);
-    this.orbitDistance = 9.5;
+    this.orbitPitch = THREE.MathUtils.degToRad(19);
+    this.orbitDistance = 8.6;
 
-    this.lookTarget.set(travelerPos.x, travelerPos.y + 1.15, travelerPos.z);
+    this.lookTarget.set(travelerPos.x, travelerPos.y + 1.35, travelerPos.z);
 
     if (instant) {
       this.mode = 'THIRD_PERSON_FOLLOW';
@@ -471,7 +471,7 @@ export class CameraDirector {
 
     this.desiredLookTarget.set(
       ctx.travelerPos.x + ctx.travelerVel.x * 0.18,
-      ctx.travelerPos.y + 1.15,
+      ctx.travelerPos.y + 1.35,
       ctx.travelerPos.z + ctx.travelerVel.z * 0.18,
     );
 

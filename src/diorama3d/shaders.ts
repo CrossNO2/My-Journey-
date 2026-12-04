@@ -59,11 +59,21 @@ export function createSkyDomeMaterial(sunDir: THREE.Vector3): THREE.ShaderMateri
         float wispMask = smoothstep(0.03, 0.42, h) * (1.0 - smoothstep(0.55, 0.94, h));
         sky = mix(sky, uCloudLitColor, clamp(wisp * 0.5 + 0.5, 0.0, 1.0) * 0.16 * wispMask);
 
+        // Layered painterly horizon cloud bands (2 domain-warped sine octaves)
+        float azim = atan(dir.z, dir.x);
+        float warp = sin(azim * 3.0 + uTime * 0.035) * 0.45 + cos(azim * 5.0 - uTime * 0.025) * 0.25;
+        float bandOct1 = sin((h * 22.0 + warp * 1.6) + sin(azim * 2.0 + uTime * 0.02));
+        float bandOct2 = cos((h * 38.0 - warp * 2.1) + cos(azim * 4.0 - uTime * 0.03)) * 0.5;
+        float horizonBand = clamp((bandOct1 * 0.65 + bandOct2 * 0.35) * 0.5 + 0.5, 0.0, 1.0);
+        float horizonMask = smoothstep(-0.02, 0.06, h) * (1.0 - smoothstep(0.14, 0.38, h));
+        vec3 horizonCloudTint = mix(uSunHaloColor, uCloudLitColor, 0.6);
+        sky = mix(sky, horizonCloudTint, smoothstep(0.38, 0.85, horizonBand) * horizonMask * 0.26);
+
         // Warm Mie sun halo & radiant core
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        float mieWide = pow(sunDot, 3.2) * 0.34;
-        float mieHalo = pow(sunDot, 22.0) * 0.48;
-        float sunDisc = smoothstep(0.9960, 0.9993, sunDot) * 0.72;
+        float mieWide = pow(sunDot, 3.2) * 0.38;
+        float mieHalo = pow(sunDot, 22.0) * 0.52;
+        float sunDisc = smoothstep(0.9960, 0.9993, sunDot) * 0.78;
 
         sky += uSunHaloColor * mieWide + uSunCoreColor * (mieHalo + sunDisc);
 
@@ -99,7 +109,7 @@ export function createWaterMaterial(
       uSunGlintColor: { value: new THREE.Color(DIORAMA_PALETTE.waterSunGlint) },
       uFoamColor: { value: new THREE.Color(DIORAMA_PALETTE.waterShoreFoam) },
       uFogColor: { value: new THREE.Color(DIORAMA_PALETTE.fog) },
-      uFogDensity: { value: 0.0055 },
+      uFogDensity: { value: 0.0038 },
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
@@ -150,6 +160,23 @@ export function createWaterMaterial(
       varying vec3 vWaveNormal;
       varying float vFogDepth;
 
+      float hash21(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+
+      float valueNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
       void main() {
         // Signed distance to nearest island shore
         float minShoreDist = 999.0;
@@ -162,16 +189,19 @@ export function createWaterMaterial(
           }
         }
 
-        // Base water depth blend (#B8ACC2 midTone -> #8E88A6 deepBase)
+        // Base water depth blend
         float midToDeep = smoothstep(2.0, 24.0, minShoreDist);
         vec3 waterBase = mix(uMidColor, uDeepColor, midToDeep);
 
-        // Multi-octave micro-ripples
+        // 3 non-axis-aligned rotated wave directions for silky organic micro-ripples
         vec2 p = vWorldPos.xz;
-        float r1 = sin(p.x * 1.25 + uTime * 1.7) * cos(p.y * 1.10 - uTime * 1.3);
-        float r2 = sin((p.x - p.y) * 1.75 + uTime * 2.1);
-        float r3 = cos((p.x * 0.7 + p.y * 1.3) * 2.4 - uTime * 2.6) * 0.5;
-        vec3 N = normalize(vWaveNormal + vec3((r1 + r3) * 0.045, 0.0, (r2 - r3) * 0.045));
+        float d1 = dot(p, vec2(0.86, 0.51));
+        float d2 = dot(p, vec2(-0.42, 0.91));
+        float d3 = dot(p, vec2(0.29, -0.96));
+        float r1 = sin(d1 * 1.45 + uTime * 1.65);
+        float r2 = sin(d2 * 1.95 - uTime * 1.35);
+        float r3 = cos(d3 * 2.65 + uTime * 2.05) * 0.55;
+        vec3 N = normalize(vWaveNormal + vec3((r1 * 0.86 - r2 * 0.42 + r3 * 0.29) * 0.036, 0.0, (r1 * 0.51 + r2 * 0.91 - r3 * 0.96) * 0.036));
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = normalize(uSunDir);
@@ -183,22 +213,22 @@ export function createWaterMaterial(
         skyRefl = mix(skyRefl, uSkyMidColor, smoothstep(0.20, 0.55, rh));
         skyRefl = mix(skyRefl, uSkyZenithColor, smoothstep(0.50, 0.92, rh));
 
-        // Schlick Fresnel (power 3.5 for rich mirror-like grazing reflection)
+        // Crisp Schlick Fresnel reflection of the sky dome gradient
         float ndotv = max(dot(V, N), 0.0);
         float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 3.5);
-        vec3 waterColor = mix(waterBase, skyRefl, clamp(fresnel * 0.85, 0.0, 1.0));
+        vec3 waterColor = mix(waterBase, skyRefl, clamp(fresnel * 0.88, 0.0, 1.0));
 
-        // Expanding concentric ripple rings (#F6E8E2) radiating from the 4 islands
-        float rippleWave = sin(minShoreDist * 3.1 - uTime * 2.2 + r1 * 0.55);
-        float innerFoam = (1.0 - smoothstep(0.0, 1.15, abs(minShoreDist))) * 0.78;
+        // Soft organic shoreline foam & concentric ripple rings radiating from the 4 islands
+        float rippleWave = sin(minShoreDist * 3.1 - uTime * 2.1 + r1 * 0.45 + r2 * 0.35);
+        float innerFoam = (1.0 - smoothstep(0.0, 1.15, abs(minShoreDist))) * 0.72;
         float concentricRings =
           smoothstep(0.58, 0.94, rippleWave) *
           (1.0 - smoothstep(0.3, 6.2, minShoreDist)) *
           smoothstep(-1.0, 0.0, minShoreDist);
-        float foam = clamp((innerFoam + concentricRings * 0.75) * foamMaskScale, 0.0, 1.0);
-        waterColor = mix(waterColor, uFoamColor, foam * 0.78);
+        float foam = clamp((innerFoam + concentricRings * 0.72) * foamMaskScale, 0.0, 1.0);
+        waterColor = mix(waterColor, uFoamColor, foam * 0.76);
 
-        // Soft animated water caustics in shallow coastal bands around each island
+        // Delicate shallow water caustics around each island
         float shallowBand =
           (1.0 - smoothstep(0.0, 9.5, max(minShoreDist, 0.0))) *
           smoothstep(-1.4, 0.2, minShoreDist) *
@@ -208,21 +238,23 @@ export function createWaterMaterial(
         float c1 = abs(sin(cUv1.x + sin(cUv1.y * 1.4)) * cos(cUv1.y + cos(cUv1.x * 1.3)));
         float c2 = abs(sin(cUv2.x * 1.2 - cos(cUv2.y)) * cos(cUv2.y * 1.1 + sin(cUv2.x)));
         float caustics = pow(1.0 - clamp(min(c1, c2), 0.0, 1.0), 3.2);
-        waterColor += vec3(1.0, 0.96, 0.88) * caustics * shallowBand * 0.34;
+        waterColor += vec3(1.0, 0.96, 0.88) * caustics * shallowBand * 0.22;
 
-        // Warm #FFF3D6 sun specular path
+        // Warm sun/moon specular path & organic hash-based micro-glint confined to corridor
         vec3 H = normalize(L + V);
         float specTight = pow(max(dot(N, H), 0.0), 160.0);
-        float specPath = pow(max(dot(N, H), 0.0), 20.0) * 0.20;
-        waterColor += uSunGlintColor * (specTight * 1.55 + specPath);
+        float specPath = pow(max(dot(N, H), 0.0), 20.0) * 0.22;
+        waterColor += uSunGlintColor * (specTight * 1.45 + specPath);
 
-        // Delicate twinkling sunlight sparkles (#FFF8E7) across wave crests
-        float glintCorridor = smoothstep(0.18, 0.88, max(dot(N, H), 0.0));
-        float sparkA = sin(p.x * 4.7 + uTime * 2.9 + sin(p.y * 3.1 - uTime * 1.8));
-        float sparkB = cos(p.y * 5.3 - uTime * 3.3 + cos(p.x * 2.9 + uTime * 2.1));
-        float sparkle = smoothstep(0.84, 0.985, sparkA * sparkB) * (0.25 + 0.75 * glintCorridor);
-        float nearMask = 1.0 - smoothstep(25.0, 95.0, vFogDepth);
-        waterColor += vec3(1.0, 0.9725, 0.9059) * sparkle * nearMask * 0.85;
+        float corridor = pow(max(dot(N, H), 0.0), 28.0);
+        mat2 rotA = mat2(0.80, -0.60, 0.60, 0.80);
+        mat2 rotB = mat2(0.45, 0.89, -0.89, 0.45);
+        vec2 gUvA = (rotA * p) * 1.65 + vec2(uTime * 0.75, -uTime * 0.55);
+        vec2 gUvB = (rotB * p) * 2.35 + vec2(-uTime * 0.65, uTime * 0.85);
+        float glintNoise = valueNoise(gUvA) * valueNoise(gUvB);
+        float glintSpark = smoothstep(0.42, 0.72, glintNoise) * corridor;
+        float nearMask = 1.0 - smoothstep(30.0, 105.0, vFogDepth);
+        waterColor += uSunGlintColor * glintSpark * nearMask * 1.15;
 
         // Sync with scene FogExp2
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);

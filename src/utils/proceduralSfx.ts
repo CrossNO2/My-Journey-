@@ -273,6 +273,67 @@ export class ProceduralSfxEngine {
     });
   }
 
+  /**
+   * Uplifting breeze shimmer when entering an updraft wind stream.
+   */
+  public playUpdraftBoost(): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [PENTATONIC_FREQS[1], PENTATONIC_FREQS[3], PENTATONIC_FREQS[6], PENTATONIC_FREQS[8]];
+    notes.forEach((freq, idx) => {
+      this.playBellVoice(freq, now + idx * 0.05, 0.72, 0.075, freq * 0.9);
+    });
+  }
+
+  /**
+   * Crystalline ascending chime when collecting a Starlight Mote.
+   */
+  public playStarCollect(comboCount = 1): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const baseIdx = Math.min(PENTATONIC_FREQS.length - 2, Math.max(0, (comboCount - 1) % PENTATONIC_FREQS.length));
+    const rootFreq = PENTATONIC_FREQS[baseIdx];
+    const fifthFreq = PENTATONIC_FREQS[Math.min(PENTATONIC_FREQS.length - 1, baseIdx + 2)];
+    this.playBellVoice(rootFreq, now, 0.9, 0.14);
+    this.playBellVoice(fifthFreq, now + 0.06, 1.05, 0.11);
+  }
+
+  /**
+   * Soft pentatonic chime when triggering a Sky Emote.
+   */
+  public playEmoteChime(emoteIndex: number): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const freq = PENTATONIC_FREQS[(Math.abs(emoteIndex) + 2) % PENTATONIC_FREQS.length];
+    this.playBellVoice(freq, now, 0.65, 0.085);
+  }
+
+  /**
+   * Delicate shutter click + warm memory sparkle when capturing a Photo Snapshot.
+   */
+  public playPhotoShutter(): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const clickOsc = this.ctx.createOscillator();
+    const clickGain = this.ctx.createGain();
+    clickOsc.type = 'triangle';
+    clickOsc.frequency.setValueAtTime(1400, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(320, now + 0.055);
+    clickGain.gain.setValueAtTime(0.09, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+    clickOsc.connect(clickGain);
+    clickGain.connect(this.masterGain);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.07);
+
+    this.playBellVoice(PENTATONIC_FREQS[5], now + 0.04, 0.75, 0.09);
+    this.playBellVoice(PENTATONIC_FREQS[8], now + 0.1, 0.9, 0.08);
+  }
+
   private playBellVoice(
     frequency: number,
     startTime: number,

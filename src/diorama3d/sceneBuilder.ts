@@ -71,12 +71,31 @@ export interface TeleportPortal {
   setGlow: (intensity: number) => void;
 }
 
+export interface UpdraftCurrent {
+  id: string;
+  islandId: IslandId;
+  position: THREE.Vector3;
+  radius: number;
+  topY: number;
+}
+
+export interface StarlightMote {
+  id: string;
+  islandId: IslandId;
+  position: THREE.Vector3;
+  collected: boolean;
+  respawnTimer: number;
+}
+
 export interface DioramaWorldHandle {
   islandGroups: Record<IslandId, IslandGroupEntry>;
   milestonePins: MilestonePinEntry[];
   structures: Map<string, BuiltStructure>;
   steppingStones: SteppingStoneGroup[];
   teleportPortals: TeleportPortal[];
+  updrafts: UpdraftCurrent[];
+  starlightMotes: StarlightMote[];
+  collectStarlightMote: (id: string) => void;
   currentBeaconPos: THREE.Vector3;
   graduationAnchor: THREE.Vector3;
   setBirdsGraduationSwirl: (amount: number) => void;
@@ -434,9 +453,9 @@ export function buildDioramaWorld(
   }
 
   // Multi-Layered Horizon Cloud Sea (24 soft cloud clusters across 2 altitude bands)
-  const cloudPuffGeoA = new THREE.IcosahedronGeometry(3.8, 1);
-  const cloudPuffGeoB = new THREE.IcosahedronGeometry(2.8, 1);
-  const cloudPuffGeoC = new THREE.IcosahedronGeometry(2.3, 1);
+  const cloudPuffGeoA = new THREE.SphereGeometry(3.8, 14, 10);
+  const cloudPuffGeoB = new THREE.SphereGeometry(2.8, 14, 10);
+  const cloudPuffGeoC = new THREE.SphereGeometry(2.3, 14, 10);
   for (let i = 0; i < 24; i += 1) {
     const angle = (i / 24) * Math.PI * 2 + (i % 2) * 0.08;
     const isUpperBand = i % 2 === 1;
@@ -905,14 +924,14 @@ export function buildDioramaWorld(
   const towerMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.cloudLit,
     roughness: 0.55,
-    flatShading: true,
+    flatShading: false,
   });
   const glowTealMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.aiConduitGlow,
     emissive: DIORAMA_PALETTE.birdTrail,
     emissiveIntensity: 0.42,
     roughness: 0.38,
-    flatShading: true,
+    flatShading: false,
   });
 
   // Lower tier server cluster
@@ -962,6 +981,9 @@ export function buildDioramaWorld(
     roughness: 0.88,
     flatShading: false,
   });
+  if (rimUniforms) {
+    applyFresnelRimLight(puffMat, rimUniforms, 0.55);
+  }
   const puffPositions: Array<[number, number, number, number]> = [
     [-5.8, -1.8, 2.6, 1.1],
     [0.2, -1.5, 3.8, 0.95],
@@ -1002,7 +1024,7 @@ export function buildDioramaWorld(
     transparent: true,
     opacity: 0.86,
     roughness: 0.25,
-    flatShading: true,
+    flatShading: false,
   });
   const waterfallMesh = new THREE.Mesh(waterfallGeo, waterfallMat);
   cloudGroup.add(waterfallMesh);
@@ -1837,15 +1859,20 @@ export function buildDioramaWorld(
     }
   });
 
-  const driftingCloudGeo = new THREE.IcosahedronGeometry(1.0, 1);
+  const driftingCloudGeo = new THREE.SphereGeometry(1.0, 16, 12);
   const driftingCloudMat = new THREE.MeshStandardMaterial({
     color: DIORAMA_PALETTE.cloudLit,
-    roughness: 0.94,
+    emissive: DIORAMA_PALETTE.cloudMid,
+    emissiveIntensity: 0.14,
+    roughness: 0.90,
     metalness: 0.0,
     transparent: true,
-    opacity: 0.76,
-    flatShading: true,
+    opacity: 0.78,
+    flatShading: false,
   });
+  if (rimUniforms) {
+    applyFresnelRimLight(driftingCloudMat, rimUniforms, 0.55);
+  }
   const driftingCloudInstanced = new THREE.InstancedMesh(
     driftingCloudGeo,
     driftingCloudMat,
@@ -1862,6 +1889,8 @@ export function buildDioramaWorld(
     starsMat,
     auroraMat,
     cloudMat: driftingCloudMat,
+    puffMat,
+    distantCloudMats: [distantCloudMat, distantCloudUpperMat],
   });
 
   // ==================== 9d. FLOCKING LUMINOUS LIGHT-BIRDS ====================
@@ -1951,6 +1980,249 @@ export function buildDioramaWorld(
     birdMat.color.copy(baseBirdColor).lerp(goldBirdColor, birdGraduationSwirl);
     birdMat.emissive.copy(baseBirdEmissive).lerp(goldBirdEmissive, birdGraduationSwirl);
     birdMat.emissiveIntensity = 0.72 + birdGraduationSwirl * 0.45;
+  };
+
+  // ==================== 9e. UPDRAFT WIND CURRENTS (6 SWIRLING STREAMS) ====================
+  const updraftSpecs: Array<{
+    id: string;
+    islandId: IslandId;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+    topY: number;
+  }> = [
+    // 1. Cloud Kingdom lower -> upper tier launch pad
+    {
+      id: 'updraft-cloud-launch',
+      islandId: 'cloud',
+      x: islandAnchors.cloud.x - 0.1,
+      y: islandAnchors.cloud.y - 0.175,
+      z: islandAnchors.cloud.z + 0.55,
+      radius: 1.7,
+      topY: islandAnchors.cloud.y + 5.1, // 11.3 > upper tier grass (9.125) + 1.8
+    },
+    // 2. Cloud Kingdom upper scenic rim
+    {
+      id: 'updraft-cloud-rim',
+      islandId: 'cloud',
+      x: islandAnchors.cloud.x + 6.2,
+      y: islandAnchors.cloud.y + 2.925,
+      z: islandAnchors.cloud.z - 3.2,
+      radius: 1.45,
+      topY: islandAnchors.cloud.y + 8.0,
+    },
+    // 3. Foundation Island scenic overlook rim
+    {
+      id: 'updraft-foundation-overlook',
+      islandId: 'foundation',
+      x: islandAnchors.foundation.x - 4.8,
+      y: islandAnchors.foundation.y + foundTopY,
+      z: islandAnchors.foundation.z - 3.6,
+      radius: 1.5,
+      topY: islandAnchors.foundation.y + foundTopY + 5.8,
+    },
+    // 4. Foundation coast wind geyser
+    {
+      id: 'updraft-foundation-coast',
+      islandId: 'foundation',
+      x: islandAnchors.foundation.x + 4.8,
+      y: islandAnchors.foundation.y + foundTopY,
+      z: islandAnchors.foundation.z + 3.8,
+      radius: 1.5,
+      topY: islandAnchors.foundation.y + foundTopY + 5.6,
+    },
+    // 5. Forest Arena canopy rim
+    {
+      id: 'updraft-arena-canopy',
+      islandId: 'arena',
+      x: islandAnchors.arena.x + 4.2,
+      y: islandAnchors.arena.y + arenaTopY,
+      z: islandAnchors.arena.z + 3.6,
+      radius: 1.5,
+      topY: islandAnchors.arena.y + arenaTopY + 6.2,
+    },
+    // 6. AI Frontier slope toward Graduation Summit
+    {
+      id: 'updraft-ai-slope',
+      islandId: 'ai-frontier',
+      x: islandAnchors['ai-frontier'].x + 0.3,
+      y: islandAnchors['ai-frontier'].y + aiTopY,
+      z: islandAnchors['ai-frontier'].z - 2.7,
+      radius: 1.6,
+      topY: islandAnchors['ai-frontier'].y + 9.8, // Lifts smoothly onto Graduation Summit (8.55)
+    },
+  ];
+
+  const updrafts: UpdraftCurrent[] = [];
+  const updraftVisuals: Array<{
+    spiralGroup: THREE.Group;
+    height: number;
+    phase: number;
+    rings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; offset: number }>;
+  }> = [];
+
+  const updraftRibbonMat = new THREE.MeshBasicMaterial({
+    color: '#B8F3E8',
+    transparent: true,
+    opacity: 0.32,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const updraftBaseMat = new THREE.MeshBasicMaterial({
+    color: '#FFE89E',
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const updraftBaseGeo = new THREE.RingGeometry(0.45, 0.72, 24);
+  updraftBaseGeo.rotateX(-Math.PI / 2);
+  const updraftPulseRingGeo = new THREE.TorusGeometry(0.62, 0.032, 6, 24);
+  updraftPulseRingGeo.rotateX(Math.PI / 2);
+
+  updraftSpecs.forEach((spec, idx) => {
+    const height = Math.max(2.5, spec.topY - spec.y);
+    const position = new THREE.Vector3(spec.x, spec.y, spec.z);
+    updrafts.push({
+      id: spec.id,
+      islandId: spec.islandId,
+      position,
+      radius: spec.radius,
+      topY: spec.topY,
+    });
+
+    const container = new THREE.Group();
+    container.position.copy(position);
+    worldRoot.add(container);
+
+    const baseRing = new THREE.Mesh(updraftBaseGeo, updraftBaseMat);
+    baseRing.position.y = 0.06;
+    container.add(baseRing);
+
+    const spiralGroup = new THREE.Group();
+    container.add(spiralGroup);
+
+    // Two opposing helical wind ribbons
+    for (let strand = 0; strand < 2; strand += 1) {
+      const pts: THREE.Vector3[] = [];
+      const steps = 22;
+      const startAngle = strand * Math.PI;
+      for (let s = 0; s <= steps; s += 1) {
+        const t = s / steps;
+        const a = startAngle + t * Math.PI * 3.4;
+        const r = spec.radius * (0.48 + 0.18 * Math.sin(t * Math.PI));
+        pts.push(new THREE.Vector3(Math.cos(a) * r, t * height, Math.sin(a) * r));
+      }
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const tubeGeo = new THREE.TubeGeometry(curve, 24, 0.045, 5, false);
+      const tubeMesh = new THREE.Mesh(tubeGeo, updraftRibbonMat);
+      spiralGroup.add(tubeMesh);
+    }
+
+    // Three rising pulse rings
+    const rings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; offset: number }> = [];
+    for (let rIdx = 0; rIdx < 3; rIdx += 1) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: rIdx % 2 === 0 ? '#B8F3E8' : '#FFF4D2',
+        transparent: true,
+        opacity: 0.35,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ringMesh = new THREE.Mesh(updraftPulseRingGeo, ringMat);
+      container.add(ringMesh);
+      rings.push({ mesh: ringMesh, mat: ringMat, offset: rIdx / 3 });
+    }
+
+    updraftVisuals.push({
+      spiralGroup,
+      height,
+      phase: idx * 1.1,
+      rings,
+    });
+  });
+
+  // ==================== 9f. COLLECTIBLE STARLIGHT MOTES (16 INSTANCED) ====================
+  const starMoteCoords: Array<{ id: string; islandId: IslandId; x: number; z: number; preferY?: number }> = [
+    // Foundation (4)
+    { id: 'star-found-1', islandId: 'foundation', x: islandAnchors.foundation.x - 4.8, z: islandAnchors.foundation.z - 3.6 },
+    { id: 'star-found-2', islandId: 'foundation', x: islandAnchors.foundation.x + 4.8, z: islandAnchors.foundation.z + 3.8 },
+    { id: 'star-found-3', islandId: 'foundation', x: islandAnchors.foundation.x - 1.2, z: islandAnchors.foundation.z + 4.6 },
+    { id: 'star-found-4', islandId: 'foundation', x: islandAnchors.foundation.x + 2.2, z: islandAnchors.foundation.z - 4.4 },
+    // Arena (4)
+    { id: 'star-arena-1', islandId: 'arena', x: islandAnchors.arena.x + 4.2, z: islandAnchors.arena.z + 3.6 },
+    { id: 'star-arena-2', islandId: 'arena', x: islandAnchors.arena.x - 4.6, z: islandAnchors.arena.z + 2.8 },
+    { id: 'star-arena-3', islandId: 'arena', x: islandAnchors.arena.x - 2.0, z: islandAnchors.arena.z - 4.8 },
+    { id: 'star-arena-4', islandId: 'arena', x: islandAnchors.arena.x + 3.8, z: islandAnchors.arena.z - 3.8 },
+    // Cloud (4)
+    { id: 'star-cloud-1', islandId: 'cloud', x: islandAnchors.cloud.x - 4.4, z: islandAnchors.cloud.z + 2.2, preferY: islandAnchors.cloud.y + 0.1 },
+    { id: 'star-cloud-2', islandId: 'cloud', x: islandAnchors.cloud.x - 0.1, z: islandAnchors.cloud.z + 0.55, preferY: islandAnchors.cloud.y + 2.8 },
+    { id: 'star-cloud-3', islandId: 'cloud', x: islandAnchors.cloud.x + 5.8, z: islandAnchors.cloud.z - 2.6, preferY: islandAnchors.cloud.y + 3.2 },
+    { id: 'star-cloud-4', islandId: 'cloud', x: islandAnchors.cloud.x + 1.6, z: islandAnchors.cloud.z - 3.4, preferY: islandAnchors.cloud.y + 3.2 },
+    // AI Frontier (4)
+    { id: 'star-ai-1', islandId: 'ai-frontier', x: islandAnchors['ai-frontier'].x - 4.2, z: islandAnchors['ai-frontier'].z + 2.6 },
+    { id: 'star-ai-2', islandId: 'ai-frontier', x: islandAnchors['ai-frontier'].x + 4.4, z: islandAnchors['ai-frontier'].z + 3.2 },
+    { id: 'star-ai-3', islandId: 'ai-frontier', x: islandAnchors['ai-frontier'].x + 0.3, z: islandAnchors['ai-frontier'].z - 2.7, preferY: islandAnchors['ai-frontier'].y + 4.2 },
+    { id: 'star-ai-4', islandId: 'ai-frontier', x: islandAnchors['ai-frontier'].x + 2.6, z: islandAnchors['ai-frontier'].z - 2.2, preferY: islandAnchors['ai-frontier'].y + 8.0 },
+  ];
+
+  const starlightMotes: StarlightMote[] = starMoteCoords.map((c) => {
+    const resolved = resolveGroundHeight(c.islandId, c.x, c.z, c.preferY);
+    const y = c.preferY !== undefined && c.preferY > resolved.groundY + 1.2
+      ? c.preferY
+      : resolved.groundY + 0.95;
+    return {
+      id: c.id,
+      islandId: c.islandId,
+      position: new THREE.Vector3(c.x, y, c.z),
+      collected: false,
+      respawnTimer: 0,
+    };
+  });
+
+  const starMoteGeo = new THREE.OctahedronGeometry(0.24, 0);
+  const starMoteMat = new THREE.MeshStandardMaterial({
+    color: '#FFF8E7',
+    emissive: '#FFE89E',
+    emissiveIntensity: 1.15,
+    roughness: 0.2,
+    metalness: 0.15,
+  });
+  const starMoteInstanced = new THREE.InstancedMesh(
+    starMoteGeo,
+    starMoteMat,
+    starlightMotes.length,
+  );
+  starMoteInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+  const starHaloGeo = new THREE.TorusGeometry(0.36, 0.032, 6, 18);
+  const starHaloMat = new THREE.MeshBasicMaterial({
+    color: '#FFE89E',
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const starHaloInstanced = new THREE.InstancedMesh(
+    starHaloGeo,
+    starHaloMat,
+    starlightMotes.length,
+  );
+  starHaloInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  worldRoot.add(starMoteInstanced, starHaloInstanced);
+  const starDummy = new THREE.Object3D();
+
+  const collectStarlightMote = (id: string) => {
+    for (let i = 0; i < starlightMotes.length; i += 1) {
+      if (starlightMotes[i].id === id && !starlightMotes[i].collected) {
+        starlightMotes[i].collected = true;
+        starlightMotes[i].respawnTimer = 45;
+        break;
+      }
+    }
   };
 
   // ==================== 10. ISLAND METADATA & CAMERA OFFSETS ====================
@@ -2209,6 +2481,55 @@ export function buildDioramaWorld(
       k.mesh.rotation.y = elapsed * 1.1 + k.phase;
     }
 
+    // Animate updraft wind currents (spiral rotation + rising ring pulses)
+    for (let i = 0; i < updraftVisuals.length; i += 1) {
+      const uv = updraftVisuals[i];
+      uv.spiralGroup.rotation.y = elapsed * 1.45 + uv.phase;
+      for (let r = 0; r < uv.rings.length; r += 1) {
+        const ring = uv.rings[r];
+        const cycle = ((elapsed * 0.52 + ring.offset + uv.phase * 0.1) % 1 + 1) % 1;
+        ring.mesh.position.y = 0.25 + cycle * (uv.height - 0.5);
+        const s = 0.72 + Math.sin(cycle * Math.PI) * 0.58;
+        ring.mesh.scale.setScalar(s);
+        ring.mat.opacity = Math.sin(cycle * Math.PI) * 0.42;
+      }
+    }
+
+    // Animate collectible starlight motes & auto-respawn timers (45s)
+    for (let i = 0; i < starlightMotes.length; i += 1) {
+      const mote = starlightMotes[i];
+      if (mote.collected) {
+        mote.respawnTimer -= safeDt;
+        if (mote.respawnTimer <= 0) {
+          mote.collected = false;
+          mote.respawnTimer = 0;
+        }
+      }
+      if (mote.collected) {
+        starDummy.position.copy(mote.position);
+        starDummy.rotation.set(0, 0, 0);
+        starDummy.scale.setScalar(0.0001);
+        starDummy.updateMatrix();
+        starMoteInstanced.setMatrixAt(i, starDummy.matrix);
+        starHaloInstanced.setMatrixAt(i, starDummy.matrix);
+      } else {
+        const bobY = mote.position.y + Math.sin(elapsed * 2.4 + i * 0.9) * 0.16;
+        starDummy.position.set(mote.position.x, bobY, mote.position.z);
+        starDummy.rotation.set(0.18, elapsed * 1.85 + i, 0);
+        const pulse = 1 + Math.sin(elapsed * 3.2 + i * 1.3) * 0.1;
+        starDummy.scale.setScalar(pulse);
+        starDummy.updateMatrix();
+        starMoteInstanced.setMatrixAt(i, starDummy.matrix);
+
+        starDummy.rotation.set(Math.PI * 0.35, -elapsed * 1.25 + i, elapsed * 0.65);
+        starDummy.scale.setScalar(1.0 + Math.sin(elapsed * 2.6 + i) * 0.12);
+        starDummy.updateMatrix();
+        starHaloInstanced.setMatrixAt(i, starDummy.matrix);
+      }
+    }
+    starMoteInstanced.instanceMatrix.needsUpdate = true;
+    starHaloInstanced.instanceMatrix.needsUpdate = true;
+
     // Bobbing "Bạn đang ở đây" beacon
     beaconGroup.position.y = currentBeaconPos.y + Math.sin(elapsed * 2.2) * 0.28;
     beaconDiamond.rotation.y = elapsed * 1.1;
@@ -2236,6 +2557,9 @@ export function buildDioramaWorld(
     structures,
     steppingStones,
     teleportPortals,
+    updrafts,
+    starlightMotes,
+    collectStarlightMote,
     currentBeaconPos,
     graduationAnchor,
     setBirdsGraduationSwirl,

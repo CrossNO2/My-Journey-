@@ -3,8 +3,8 @@ import { ISLAND_TOPOLOGY, resolveGroundHeight } from '../data/worldTopology';
 import { emitNearbyMilestone, travelerLiveState } from '../store/travelerBridge';
 import type { IslandId } from '../types/journey';
 import { proceduralSfx } from '../utils/proceduralSfx';
-import type { TeleportPortal } from './sceneBuilder';
-import type { SkyTraveler, TravelerAnimState } from './SkyTraveler';
+import type { StarlightMote, TeleportPortal, UpdraftCurrent } from './sceneBuilder';
+import type { SkyTraveler, TravelerAnimState, TravelerEmote } from './SkyTraveler';
 import type { BuiltStructure } from './StructureFactory';
 
 const TRAVELER_RADIUS = 0.34;
@@ -39,6 +39,9 @@ export interface TravelerPhysicsOptions {
   onTeleport?: (toIsland: IslandId) => void;
   onNearbyPortalChange?: (portal: TeleportPortal | null) => void;
   onCall?: () => void;
+  onEmote?: (emote: TravelerEmote) => void;
+  onEmoteCancel?: () => void;
+  onStarCountChange?: (collected: number, total: number) => void;
 }
 
 export class TravelerPhysics {
@@ -55,6 +58,9 @@ export class TravelerPhysics {
   private readonly onTeleport?: (toIsland: IslandId) => void;
   private readonly onNearbyPortalChange?: (portal: TeleportPortal | null) => void;
   private readonly onCall?: () => void;
+  private readonly onEmote?: (emote: TravelerEmote) => void;
+  private readonly onEmoteCancel?: () => void;
+  private readonly onStarCountChange?: (collected: number, total: number) => void;
 
   private prevJumpHeld = false;
   private glideFuel = MAX_GLIDE_UPDRAFT_FUEL;
@@ -63,6 +69,12 @@ export class TravelerPhysics {
   private waterRippleCooldown = 0;
   private footstepDustCooldown = 0;
   private footstepSide = 1;
+  private updraftSfxCooldown = 0;
+  private starComboCount = 0;
+  private starComboTimer = 0;
+  private lastStarCollected = -1;
+  private lastStarTotal = -1;
+  private lastStarIsland: IslandId | null = null;
   private autoNavTarget: THREE.Vector3 | null = null;
   private lastNearestId: string | null = null;
   private lastNearbyPortal: TeleportPortal | null = null;
@@ -79,6 +91,9 @@ export class TravelerPhysics {
     this.onTeleport = options.onTeleport;
     this.onNearbyPortalChange = options.onNearbyPortalChange;
     this.onCall = options.onCall;
+    this.onEmote = options.onEmote;
+    this.onEmoteCancel = options.onEmoteCancel;
+    this.onStarCountChange = options.onStarCountChange;
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
@@ -106,6 +121,14 @@ export class TravelerPhysics {
       }
     } else if (code === 'KeyC' && !e.repeat) {
       this.onCall?.();
+    } else if (code === 'Digit1' && !e.repeat) {
+      this.onEmote?.('wave');
+    } else if (code === 'Digit2' && !e.repeat) {
+      this.onEmote?.('sit');
+    } else if (code === 'Digit3' && !e.repeat) {
+      this.onEmote?.('spin');
+    } else if (code === 'Digit4' && !e.repeat) {
+      this.onEmote?.('bow');
     }
   };
 
@@ -213,6 +236,9 @@ export class TravelerPhysics {
     structures: Map<string, BuiltStructure>,
     activeIslandId: IslandId | null,
     portals: TeleportPortal[] = [],
+    updrafts: UpdraftCurrent[] = [],
+    starlightMotes: StarlightMote[] = [],
+    onCollectStar?: (id: string) => void,
   ): void {
     if (activeIslandId === null) {
       if (this.lastNearestId !== null) {
@@ -224,6 +250,11 @@ export class TravelerPhysics {
         this.lastNearbyPortal = null;
         this.onNearbyPortalChange?.(null);
       }
+      if (this.lastStarIsland !== null) {
+        this.lastStarIsland = null;
+        this.lastStarCollected = -1;
+        this.lastStarTotal = -1;
+      }
       proceduralSfx.updateFlightWind(false, 0, 0);
       return;
     }
@@ -233,6 +264,15 @@ export class TravelerPhysics {
     }
 
     const dt = Math.min(delta, 0.05);
+    if (this.updraftSfxCooldown > 0) {
+      this.updraftSfxCooldown = Math.max(0, this.updraftSfxCooldown - dt);
+    }
+    if (this.starComboTimer > 0) {
+      this.starComboTimer = Math.max(0, this.starComboTimer - dt);
+      if (this.starComboTimer === 0) {
+        this.starComboCount = 0;
+      }
+    }
     const topo = ISLAND_TOPOLOGY[this.currentIslandId];
 
     // 1. Gather manual input (Keyboard + Virtual Joystick)
@@ -261,6 +301,11 @@ export class TravelerPhysics {
     const hasManualInput = inputLen > 0.08 || jumpJustPressed;
     if (hasManualInput && this.autoNavTarget) {
       this.autoNavTarget = null;
+    }
+    if (hasManualInput || this.autoNavTarget !== null) {
+      if (traveler.cancelEmote()) {
+        this.onEmoteCancel?.();
+      }
     }
 
     // 2. Compute horizontal desired movement relative to camera XZ
@@ -296,9 +341,36 @@ export class TravelerPhysics {
       this.moveDir.normalize();
     }
 
-    // 3. Jump & Glide vertical physics
+    // 3. Updraft Wind Currents + Jump & Glide vertical physics
+    let inUpdraft = false;
+    for (let i = 0; i < updrafts.length; i += 1) {
+      const u = updrafts[i];
+      if (u.islandId !== this.currentIslandId) continue;
+      if (this.position.y < u.position.y - 0.6 || this.position.y > u.topY) continue;
+      const distSq =
+        (this.position.x - u.position.x) * (this.position.x - u.position.x) +
+        (this.position.z - u.position.z) * (this.position.z - u.position.z);
+      if (distSq <= u.radius * u.radius) {
+        inUpdraft = true;
+        break;
+      }
+    }
+
     let jumpedThisFrame = false;
-    if (this.onGround) {
+    if (inUpdraft) {
+      this.onGround = false;
+      this.isGliding = true;
+      this.glideFuel = MAX_GLIDE_UPDRAFT_FUEL;
+      this.velocity.y = Math.min(
+        7.2,
+        THREE.MathUtils.damp(Math.max(this.velocity.y, 2.6), 7.2, 6.2, dt),
+      );
+      if (this.updraftSfxCooldown <= 0) {
+        proceduralSfx.unlock();
+        proceduralSfx.playUpdraftBoost();
+        this.updraftSfxCooldown = 1.4;
+      }
+    } else if (this.onGround) {
       this.glideFuel = MAX_GLIDE_UPDRAFT_FUEL;
       this.isGliding = false;
       if (jumpJustPressed) {
@@ -556,6 +628,42 @@ export class TravelerPhysics {
         proceduralSfx.unlock();
         proceduralSfx.playProximityChime();
       }
+    }
+
+    // 9c. Collectible Starlight Motes detection (discrete React notification only on count change)
+    let islandTotalStars = 0;
+    let islandCollectedStars = 0;
+    for (let i = 0; i < starlightMotes.length; i += 1) {
+      const mote = starlightMotes[i];
+      if (mote.islandId !== this.currentIslandId) continue;
+      islandTotalStars += 1;
+      if (mote.collected) {
+        islandCollectedStars += 1;
+        continue;
+      }
+      const dx = this.position.x - mote.position.x;
+      const dy = this.position.y + 0.65 - mote.position.y;
+      const dz = this.position.z - mote.position.z;
+      if (dx * dx + dy * dy + dz * dz <= 1.35 * 1.35) {
+        onCollectStar?.(mote.id);
+        islandCollectedStars += 1;
+        this.starComboCount += 1;
+        this.starComboTimer = 6.0;
+        proceduralSfx.unlock();
+        proceduralSfx.playStarCollect(this.starComboCount);
+        traveler.emitPortalRing(mote.position.x, mote.position.y - 0.45, mote.position.z);
+        traveler.triggerStarBoost();
+      }
+    }
+    if (
+      islandCollectedStars !== this.lastStarCollected ||
+      islandTotalStars !== this.lastStarTotal ||
+      this.currentIslandId !== this.lastStarIsland
+    ) {
+      this.lastStarCollected = islandCollectedStars;
+      this.lastStarTotal = islandTotalStars;
+      this.lastStarIsland = this.currentIslandId;
+      this.onStarCountChange?.(islandCollectedStars, islandTotalStars);
     }
 
     // 10. Write UV + tier + yaw + isGliding back to travelerLiveState (0 React re-renders)

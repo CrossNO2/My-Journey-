@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
+  Camera,
   ChevronLeft,
   ChevronRight,
   Compass,
   Eye,
   EyeOff,
   Film,
+  Hand,
+  Heart,
   Maximize2,
   Plus,
+  RotateCw,
+  SlidersHorizontal,
   Sparkles,
+  User,
   X,
 } from 'lucide-react';
 import * as THREE from 'three';
@@ -46,7 +52,7 @@ import {
   WORLD_OVERVIEW_TARGET,
 } from './CameraDirector';
 import { MobileControls } from './MobileControls';
-import { SkyTraveler } from './SkyTraveler';
+import { SkyTraveler, type TravelerEmote } from './SkyTraveler';
 import { TravelerPhysics } from './TravelerPhysics';
 import { WorldEvolutionController } from './WorldEvolution';
 import { ISLAND_TOPOLOGY } from '../data/worldTopology';
@@ -175,6 +181,50 @@ export function DioramaWorld3D({
       ? nearbyPortal
       : null;
   const [teleportPortals, setTeleportPortals] = useState<TeleportPortal[]>([]);
+  const [sceneMenuState, setSceneMenuState] = useState<{ key: string; open: boolean }>({
+    key: 'world',
+    open: false,
+  });
+  const sceneContextKey = activeIslandId ?? 'world';
+  const sceneMenuOpen = sceneMenuState.open && sceneMenuState.key === sceneContextKey;
+  const setSceneMenuOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setSceneMenuState((prev) => {
+        const currentOpen = prev.open && prev.key === sceneContextKey;
+        const resolved = typeof next === 'function' ? next(currentOpen) : next;
+        return { key: sceneContextKey, open: resolved };
+      });
+    },
+    [sceneContextKey],
+  );
+  const [starCountState, setStarCountState] = useState<{
+    islandId: IslandId | null;
+    collected: number;
+    total: number;
+  }>({
+    islandId: null,
+    collected: 0,
+    total: 4,
+  });
+  const starCount =
+    activeIslandId !== null && starCountState.islandId === activeIslandId
+      ? starCountState
+      : { collected: 0, total: 4 };
+  const [activeEmoteState, setActiveEmoteState] = useState<{
+    islandId: IslandId | null;
+    emote: TravelerEmote | null;
+  }>({
+    islandId: null,
+    emote: null,
+  });
+  const activeEmote =
+    activeIslandId !== null && activeEmoteState.islandId === activeIslandId
+      ? activeEmoteState.emote
+      : null;
+  const [photoToastVisible, setPhotoToastVisible] = useState(false);
+  const emoteTimerRef = useRef<number | null>(null);
+  const photoToastTimerRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
 
   // Refs for imperative 60fps HTML pin positioning (zero React re-renders per frame)
   const islandPinRefs = useRef<Record<IslandId, HTMLButtonElement | null>>({
@@ -217,6 +267,23 @@ export function DioramaWorld3D({
   const showLabelsRef = useRef<boolean>(showLabels);
   const milestonesRef = useRef<Milestone[]>(milestones);
   const callbacksRef = useRef({ onSelectIsland, onSelectMilestone });
+  const worldHandleRef = useRef<DioramaWorldHandle | null>(null);
+  const worldEvolutionRef = useRef<WorldEvolutionController | null>(null);
+  const skyAtmosphereRef = useRef<SkyAtmosphere | null>(null);
+  const skyPresetRef = useRef<SkyTimePreset>(skyPreset);
+  const dawnPreviewRef = useRef<boolean>(dawnPreview);
+  const zenModeRef = useRef<boolean>(zenMode);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const composerRef = useRef<EffectComposer | null>(null);
+  const skyTravelerRef = useRef<SkyTraveler | null>(null);
+  const physicsRef = useRef<TravelerPhysics | null>(null);
+  const cameraDirectorRef = useRef<CameraDirector | null>(null);
+  const triggerSkyCallRef = useRef<() => void>(() => {});
+  const triggerEmoteRef = useRef<(emote: TravelerEmote) => void>(() => {});
+  const focusedMilestoneIdRef = useRef<string | null>(null);
+  const baseFovRef = useRef<number>(42);
 
   useEffect(() => {
     activeIslandRef.current = activeIslandId;
@@ -238,7 +305,136 @@ export function DioramaWorld3D({
     timeLapseActiveRef.current = timeLapseTour.active;
   }, [timeLapseTour.active]);
 
-  // Keyboard shortcut: 'H' toggles Zen Mode, 'Esc' exits Time-Lapse or Zen Mode
+  const handleTriggerEmote = useCallback((emote: TravelerEmote) => {
+    const islandId = activeIslandRef.current;
+    if (islandId === null) return;
+    const traveler = skyTravelerRef.current;
+    if (!traveler) return;
+    if (emoteTimerRef.current !== null) {
+      window.clearTimeout(emoteTimerRef.current);
+      emoteTimerRef.current = null;
+    }
+    const result = traveler.triggerEmote(emote);
+    setActiveEmoteState({ islandId, emote: result });
+    if (result !== null) {
+      proceduralSfx.unlock();
+      const idx = emote === 'wave' ? 0 : emote === 'sit' ? 1 : emote === 'spin' ? 2 : 3;
+      proceduralSfx.playEmoteChime(idx);
+      if (result !== 'sit') {
+        const dur = result === 'wave' ? 1700 : result === 'spin' ? 1400 : 1800;
+        emoteTimerRef.current = window.setTimeout(() => {
+          setActiveEmoteState((prev) =>
+            prev.islandId === islandId && prev.emote === result
+              ? { islandId, emote: null }
+              : prev,
+          );
+        }, dur);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    triggerEmoteRef.current = handleTriggerEmote;
+  }, [handleTriggerEmote]);
+
+  const capturePhotoSnapshot = useCallback(() => {
+    const renderer = rendererRef.current;
+    const scene = sceneRef.current;
+    const camera = cameraRef.current;
+    const composer = composerRef.current;
+    if (!renderer || !scene || !camera) return;
+
+    // Render synchronously right before reading backbuffer so pixels are fresh
+    if (composer) {
+      try {
+        composer.render();
+      } catch {
+        renderer.render(scene, camera);
+      }
+    } else {
+      renderer.render(scene, camera);
+    }
+
+    const srcCanvas = renderer.domElement;
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = srcCanvas.width;
+    tempCanvas.height = srcCanvas.height;
+    const ctx = tempCanvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(srcCanvas, 0, 0);
+
+      const currentIsland = activeIslandRef.current;
+      const locationLabel = currentIsland
+        ? WORLD_ISLANDS[currentIsland].label
+        : VI.worldMap.worldOverviewName;
+      const resolvedPreset = skyAtmosphereRef.current?.getResolvedPreset() ?? 'sunset';
+      const timeLabel = VI.worldMap.skyPresets[resolvedPreset];
+      const caption = `${VI.brand.title} · ${locationLabel} · ${timeLabel}`;
+
+      const fontSize = Math.max(14, Math.round(tempCanvas.width * 0.013));
+      ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", -apple-system, sans-serif`;
+      const textWidth = ctx.measureText(caption).width;
+      const padX = Math.round(fontSize * 0.9);
+      const padY = Math.round(fontSize * 0.55);
+      const margin = Math.round(fontSize * 1.15);
+      const boxW = textWidth + padX * 2;
+      const boxH = fontSize + padY * 1.8;
+      const boxX = tempCanvas.width - boxW - margin;
+      const boxY = tempCanvas.height - boxH - margin;
+
+      ctx.fillStyle = 'rgba(24, 18, 32, 0.62)';
+      ctx.beginPath();
+      ctx.roundRect(boxX, boxY, boxW, boxH, Math.round(boxH * 0.45));
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 232, 158, 0.45)';
+      ctx.lineWidth = Math.max(1, Math.round(fontSize * 0.08));
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFF8E7';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(caption, boxX + padX, boxY + boxH * 0.52);
+    }
+
+    const dataUrl = tempCanvas.toDataURL('image/png');
+    tempCanvas.width = 0;
+    tempCanvas.height = 0;
+
+    const slug = activeIslandRef.current ?? 'toan-canh';
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = `hanh-trinh-2029-${slug}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    proceduralSfx.unlock();
+    proceduralSfx.playPhotoShutter();
+
+    if (portalFlashRef.current) {
+      portalFlashRef.current.style.opacity = '0.62';
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      flashTimerRef.current = window.setTimeout(() => {
+        if (portalFlashRef.current) {
+          portalFlashRef.current.style.opacity = '0';
+        }
+      }, 150);
+    }
+
+    if (!zenModeRef.current) {
+      setPhotoToastVisible(true);
+      if (photoToastTimerRef.current !== null) {
+        window.clearTimeout(photoToastTimerRef.current);
+      }
+      photoToastTimerRef.current = window.setTimeout(() => {
+        setPhotoToastVisible(false);
+      }, 2200);
+    }
+  }, []);
+
+  // Keyboard shortcuts: 'H' toggles Zen Mode, 'P' captures Photo Snapshot, 'Esc' exits Time-Lapse or Zen Mode
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -255,12 +451,17 @@ export function DioramaWorld3D({
       if (e.key === 'h' || e.key === 'H') {
         if (detailOpenRef.current) return;
         e.preventDefault();
+        setSceneMenuOpen(false);
         const nextZen = !zenModeRef.current;
         if (onZenModeChange) {
           onZenModeChange(nextZen);
         } else {
           setInternalZenMode(nextZen);
         }
+      } else if (e.code === 'KeyP' && !e.repeat) {
+        if (detailOpenRef.current) return;
+        e.preventDefault();
+        capturePhotoSnapshot();
       } else if (e.key === 'Escape') {
         if (timeLapseActiveRef.current && !detailOpenRef.current) {
           e.preventDefault();
@@ -280,7 +481,7 @@ export function DioramaWorld3D({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onZenModeChange]);
+  }, [onZenModeChange, setSceneMenuOpen, capturePhotoSnapshot]);
 
   useEffect(() => {
     milestonesRef.current = milestones;
@@ -290,19 +491,13 @@ export function DioramaWorld3D({
     callbacksRef.current = { onSelectIsland, onSelectMilestone };
   }, [onSelectIsland, onSelectMilestone]);
 
-  const worldHandleRef = useRef<DioramaWorldHandle | null>(null);
-  const worldEvolutionRef = useRef<WorldEvolutionController | null>(null);
-  const skyAtmosphereRef = useRef<SkyAtmosphere | null>(null);
-  const skyPresetRef = useRef<SkyTimePreset>(skyPreset);
-  const dawnPreviewRef = useRef<boolean>(dawnPreview);
-  const zenModeRef = useRef<boolean>(zenMode);
-  const sceneRef = useRef<THREE.Scene | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const skyTravelerRef = useRef<SkyTraveler | null>(null);
-  const physicsRef = useRef<TravelerPhysics | null>(null);
-  const cameraDirectorRef = useRef<CameraDirector | null>(null);
-  const triggerSkyCallRef = useRef<() => void>(() => {});
-  const baseFovRef = useRef<number>(42);
+  useEffect(() => {
+    return () => {
+      if (emoteTimerRef.current !== null) window.clearTimeout(emoteTimerRef.current);
+      if (photoToastTimerRef.current !== null) window.clearTimeout(photoToastTimerRef.current);
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
 
   // Compute island summaries for pills & HUD
   const islandSummaries = useMemo(() => {
@@ -371,6 +566,10 @@ export function DioramaWorld3D({
 
   const focusedMilestone = focusedIndex >= 0 ? activeIslandMilestones[focusedIndex] : null;
 
+  useEffect(() => {
+    focusedMilestoneIdRef.current = focusedMilestone?.id ?? null;
+  }, [focusedMilestone]);
+
   const graduationMilestone = useMemo(
     () => milestones.find((m) => m.id === 'ptit-graduation-2029') ?? null,
     [milestones],
@@ -390,6 +589,7 @@ export function DioramaWorld3D({
     if (timeLapseActiveRef.current) {
       stopTimeLapseRef.current();
     }
+    traveler.cancelEmote();
 
     if (activeIslandId === null) {
       teleportStateRef.current.active = false;
@@ -466,6 +666,7 @@ export function DioramaWorld3D({
     renderer.domElement.style.touchAction = 'none';
 
     container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
@@ -475,7 +676,7 @@ export function DioramaWorld3D({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(DIORAMA_PALETTE.skyHorizon);
-    scene.fog = new THREE.FogExp2(DIORAMA_PALETTE.fog, 0.0055);
+    scene.fog = new THREE.FogExp2(DIORAMA_PALETTE.fog, 0.0038);
     sceneRef.current = scene;
 
     const initialAspect = width / height;
@@ -503,11 +704,11 @@ export function DioramaWorld3D({
     const hemiLight = new THREE.HemisphereLight(
       DIORAMA_PALETTE.hemiSky,
       DIORAMA_PALETTE.hemiGround,
-      1.05,
+      0.85,
     );
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(DIORAMA_PALETTE.sunLight, 2.25);
+    const dirLight = new THREE.DirectionalLight(DIORAMA_PALETTE.sunLight, 2.45);
     dirLight.position.set(28, 42, 24);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.width = 2048;
@@ -521,7 +722,7 @@ export function DioramaWorld3D({
     dirLight.shadow.bias = -0.0005;
     scene.add(dirLight);
 
-    const rimLight = new THREE.DirectionalLight(DIORAMA_PALETTE.rimLight, 0.8);
+    const rimLight = new THREE.DirectionalLight(DIORAMA_PALETTE.rimLight, 1.05);
     rimLight.position.set(-28, 22, -26);
     scene.add(rimLight);
 
@@ -660,6 +861,15 @@ export function DioramaWorld3D({
         setNearbyPortal(portal);
       },
       onCall: triggerSkyCall,
+      onEmote: (emote) => {
+        triggerEmoteRef.current(emote);
+      },
+      onEmoteCancel: () => {
+        setActiveEmoteState({ islandId: activeIslandRef.current, emote: null });
+      },
+      onStarCountChange: (collected, total) => {
+        setStarCountState({ islandId: activeIslandRef.current, collected, total });
+      },
     });
     physicsRef.current = physics;
 
@@ -699,9 +909,9 @@ export function DioramaWorld3D({
       const bloomHeight = isMobileInit ? Math.max(1, Math.floor(height * 0.5)) : height;
       bloomPass = new UnrealBloomPass(
         new THREE.Vector2(bloomWidth, bloomHeight),
-        0.28,
-        0.45,
-        0.88,
+        0.34,
+        0.55,
+        0.80,
       );
       const outputPass = new OutputPass();
       composer.addPass(renderPass);
@@ -711,6 +921,7 @@ export function DioramaWorld3D({
       composer = null;
       bloomPass = null;
     }
+    composerRef.current = composer;
 
     // Raycaster & pointer interaction
     const raycaster = new THREE.Raycaster();
@@ -959,6 +1170,9 @@ export function DioramaWorld3D({
           handle.structures,
           currentIsland,
           handle.teleportPortals,
+          handle.updrafts,
+          handle.starlightMotes,
+          handle.collectStarlightMote,
         );
       }
 
@@ -1092,15 +1306,16 @@ export function DioramaWorld3D({
           }
         }
 
-        // Active island milestone pins with lightweight screen-space de-overlap pass
+        // Active island milestone pins with lightweight screen-space de-overlap & distance dimming pass
         const placedBoxes: Array<{ x: number; y: number }> = [];
         const isMobileFrame = currentWidth < 640;
-        const minPinY = isMobileFrame ? 68 : 48;
-        const maxPinY = Math.max(minPinY, currentHeight - (isMobileFrame ? 76 : 32));
-        const overlapX = isMobileFrame ? 44 : 140;
-        const overlapY = isMobileFrame ? 24 : 28;
+        const minPinY = isMobileFrame ? 64 : 68;
+        const maxPinY = Math.max(minPinY, currentHeight - (isMobileFrame ? 76 : 36));
+        const overlapX = isMobileFrame ? 44 : 152;
+        const overlapY = isMobileFrame ? 24 : 30;
         const overlapsPlaced = (cx: number, cy: number) =>
           placedBoxes.some((box) => Math.abs(cx - box.x) < overlapX && Math.abs(cy - box.y) < overlapY);
+        const distantThresholdSq = 11.5 * 11.5;
 
         handle.milestonePins.forEach((pin) => {
           const el = milestonePinRefs.current[pin.id];
@@ -1138,7 +1353,12 @@ export function DioramaWorld3D({
               }
             }
             placedBoxes.push({ x: proj.x, y: py });
-            el.style.opacity = '1';
+            const dx = pin.worldPos.x - physics.position.x;
+            const dy = pin.worldPos.y - physics.position.y;
+            const dz = pin.worldPos.z - physics.position.z;
+            const isDistant = dx * dx + dy * dy + dz * dz > distantThresholdSq;
+            const isFocusedPin = focusedMilestoneIdRef.current === pin.id;
+            el.style.opacity = isDistant && !isFocusedPin ? '0.68' : '1';
             el.style.pointerEvents = 'auto';
             el.style.transform = `translate3d(${proj.x.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
           }
@@ -1164,7 +1384,23 @@ export function DioramaWorld3D({
             el.style.opacity = '0';
             el.style.pointerEvents = 'none';
           } else {
-            const py = THREE.MathUtils.clamp(proj.y, minPinY, maxPinY);
+            let py = THREE.MathUtils.clamp(proj.y, minPinY, maxPinY);
+            if (overlapsPlaced(proj.x, py)) {
+              for (let step = 1; step <= 6; step += 1) {
+                const offset = step * 30;
+                const upCandidate = THREE.MathUtils.clamp(py - offset, minPinY, maxPinY);
+                if (!overlapsPlaced(proj.x, upCandidate)) {
+                  py = upCandidate;
+                  break;
+                }
+                const downCandidate = THREE.MathUtils.clamp(py + offset, minPinY, maxPinY);
+                if (!overlapsPlaced(proj.x, downCandidate)) {
+                  py = downCandidate;
+                  break;
+                }
+              }
+            }
+            placedBoxes.push({ x: proj.x, y: py });
             el.style.opacity = '1';
             el.style.pointerEvents = 'auto';
             el.style.transform = `translate3d(${proj.x.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
@@ -1226,6 +1462,8 @@ export function DioramaWorld3D({
       skyAtmosphereRef.current = null;
       sceneRef.current = null;
       cameraRef.current = null;
+      composerRef.current = null;
+      rendererRef.current = null;
       composer?.dispose();
       renderer.dispose();
       renderer.domElement.remove();
@@ -1440,7 +1678,7 @@ export function DioramaWorld3D({
           ? VI.worldMap.timeLapseExit
           : VI.worldMap.timeLapse
       }
-      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-sm backdrop-blur-md transition-colors ${
+      className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-sm backdrop-blur-md transition-colors ${
         timeLapseTour.active
           ? 'border-[#FFE89E] bg-[#FFF4D2] text-[#5C4418] hover:bg-[#FFEEC0]'
           : 'border-[#B8D4C3] bg-[#F6FAF5]/95 text-[#233834] hover:bg-white'
@@ -1470,7 +1708,7 @@ export function DioramaWorld3D({
       }}
       aria-pressed={dawnPreview}
       title={dawnPreview ? VI.dioramaControls.exitPreviewDawn : VI.dioramaControls.previewDawn}
-      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-sm backdrop-blur-md transition-colors ${
+      className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-sm backdrop-blur-md transition-colors ${
         dawnPreview
           ? 'border-[#FFE89E] bg-[#FFF4D2] text-[#5C4418] hover:bg-[#FFEEC0]'
           : 'border-[#B8D4C3] bg-[#F6FAF5]/95 text-[#233834] hover:bg-white'
@@ -1484,14 +1722,75 @@ export function DioramaWorld3D({
   const zenModeButton = (
     <button
       type="button"
-      onClick={() => setZenMode((prev) => !prev)}
+      onClick={() => {
+        setSceneMenuOpen(false);
+        setZenMode((prev) => !prev);
+      }}
       title={zenMode ? VI.worldMap.exitZenMode : VI.worldMap.zenMode}
       aria-label={zenMode ? VI.worldMap.exitZenMode : VI.worldMap.zenMode}
-      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 px-2.5 py-1.5 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 px-2.5 py-1.5 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md transition-colors hover:bg-white"
     >
       <Maximize2 className="h-3.5 w-3.5 text-[#426B62]" />
       <span className="hidden lg:inline">{VI.worldMap.zenMode}</span>
     </button>
+  );
+
+  const photoButton = (
+    <button
+      type="button"
+      onClick={() => {
+        setSceneMenuOpen(false);
+        capturePhotoSnapshot();
+      }}
+      title={VI.worldMap.photoMode}
+      aria-label={VI.worldMap.photoMode}
+      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 px-2.5 py-1.5 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+    >
+      <Camera className="h-3.5 w-3.5 text-[#426B62]" />
+      <span className="hidden xl:inline">{VI.worldMap.photoModeShort}</span>
+    </button>
+  );
+
+  const emoteOptions: Array<{
+    id: TravelerEmote;
+    keyNum: string;
+    label: string;
+    Icon: typeof Hand;
+  }> = [
+    { id: 'wave', keyNum: '1', label: VI.dioramaControls.emotes.wave, Icon: Hand },
+    { id: 'sit', keyNum: '2', label: VI.dioramaControls.emotes.sit, Icon: User },
+    { id: 'spin', keyNum: '3', label: VI.dioramaControls.emotes.spin, Icon: RotateCw },
+    { id: 'bow', keyNum: '4', label: VI.dioramaControls.emotes.bow, Icon: Heart },
+  ];
+
+  const renderEmoteBar = (compact = false) => (
+    <div
+      role="group"
+      aria-label={VI.dioramaControls.emoteBarAria}
+      className="inline-flex items-center gap-1 rounded-xl border border-[#F6DDD0]/35 bg-[#221B2C]/82 p-1 shadow-md backdrop-blur-md"
+    >
+      {emoteOptions.map(({ id, keyNum, label, Icon }) => {
+        const isActive = activeEmote === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            onClick={() => handleTriggerEmote(id)}
+            aria-pressed={isActive}
+            title={`${label} (${keyNum})`}
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
+              isActive
+                ? 'bg-[#FFE89E] text-[#221B2C]'
+                : 'text-[#FFF8F0] hover:bg-[#3A2E4D]'
+            }`}
+          >
+            <Icon className="h-3 w-3 shrink-0" />
+            {!compact && <span className="hidden lg:inline">{label}</span>}
+            <span className="text-[10px] opacity-75">{keyNum}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 
   return (
@@ -1577,24 +1876,167 @@ export function DioramaWorld3D({
           </div>
         )}
 
+        {/* Photo Snapshot Saved Toast (hidden in Zen Mode) */}
+        {photoToastVisible && !zenMode && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 top-16 z-40 -translate-x-1/2 rounded-full border border-[#FFE89E]/70 bg-[#221B2C]/90 px-4 py-1.5 text-xs font-semibold text-[#FFF8E7] shadow-lg backdrop-blur-md"
+          >
+            {VI.worldMap.photoSavedToast}
+          </div>
+        )}
+
+        {/* Mobile (<640px) "Cảnh" Scene Tools Popover */}
+        {sceneMenuOpen && !zenMode && (
+          <div className="pointer-events-auto absolute right-3 top-14 z-30 flex w-[calc(100%-1.5rem)] max-w-[310px] flex-col gap-2.5 rounded-2xl border border-[#B8D4C3] bg-[#F6FAF5]/96 p-3 shadow-xl backdrop-blur-md sm:hidden">
+            <div className="flex items-center justify-between gap-2">
+              {modeToggle && <div className="shrink-0">{modeToggle}</div>}
+              <button
+                type="button"
+                onClick={() => setSceneMenuOpen(false)}
+                aria-label={VI.header.closeMenuAria}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-[#B8D4C3] bg-white text-[#516B64]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {skyPresetSwitcher}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {dawnPreviewButton}
+              <button
+                type="button"
+                onClick={() => {
+                  setSceneMenuOpen(false);
+                  toggleTimeLapseRef.current();
+                }}
+                aria-pressed={timeLapseTour.active}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+                  timeLapseTour.active
+                    ? 'border-[#FFE89E] bg-[#FFF4D2] text-[#5C4418]'
+                    : 'border-[#B8D4C3] bg-white text-[#233834]'
+                }`}
+              >
+                <Film className="h-3.5 w-3.5 shrink-0 text-[#426B62]" />
+                <span>{VI.worldMap.timeLapseShort}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSceneMenuOpen(false);
+                  setZenMode((prev) => !prev);
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#233834] shadow-sm"
+              >
+                <Maximize2 className="h-3.5 w-3.5 text-[#426B62]" />
+                <span>{VI.worldMap.zenMode}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSceneMenuOpen(false);
+                  capturePhotoSnapshot();
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#233834] shadow-sm"
+              >
+                <Camera className="h-3.5 w-3.5 text-[#426B62]" />
+                <span>{VI.worldMap.photoModeShort}</span>
+              </button>
+            </div>
+
+            {activeIslandId !== null && (
+              <>
+                <div className="h-px bg-[#B8D4C3]/70" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLabels((prev) => !prev)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#233834] shadow-sm"
+                  >
+                    {showLabels ? (
+                      <>
+                        <EyeOff className="h-3.5 w-3.5 text-[#516B64]" />
+                        <span>{VI.islandExplorer.hideLabels}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3.5 w-3.5 text-[#426B62]" />
+                        <span>{VI.islandExplorer.showLabels}</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSceneMenuOpen(false);
+                      onAddMilestone(activeIslandId);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#426B62] px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{VI.islandExplorer.addMilestone}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  {renderEmoteBar(true)}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {/* World Mode Top Bar */}
         {activeIslandId === null && (
           <>
             <div
-              className={`pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-end gap-2 sm:inset-x-4 sm:top-4 sm:justify-between ${zenOverlayClass}`}
+              className={`pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-end gap-2 sm:inset-x-4 sm:top-4 sm:justify-between ${zenOverlayClass}`}
             >
               <div className="pointer-events-auto hidden items-center gap-2 rounded-full border border-[#B8D4C3]/90 bg-[#F6FAF5]/90 px-3.5 py-1.5 text-xs font-medium text-[#426B62] shadow-sm backdrop-blur-md xl:inline-flex">
                 <Compass className="h-3.5 w-3.5 shrink-0 text-[#729F91]" />
                 <span>{VI.worldMap.dioramaHint}</span>
               </div>
-              <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
-                {dawnPreviewButton}
-                {skyPresetSwitcher}
-                {timeLapseButton}
+
+              {/* Desktop (sm+) Top-Right Compact Controls */}
+              <div className="pointer-events-auto hidden items-center justify-end gap-2 sm:flex">
                 {zenModeButton}
+                {photoButton}
                 {modeToggle && <div className="shrink-0">{modeToggle}</div>}
               </div>
+
+              {/* Mobile (<640px) Single-Row Scene Tools Toggle */}
+              <div className="pointer-events-auto flex items-center sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => setSceneMenuOpen((prev) => !prev)}
+                  aria-expanded={sceneMenuOpen}
+                  aria-label={VI.worldMap.sceneToolsAria}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 px-3 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#426B62]" />
+                  <span>{VI.worldMap.sceneTools}</span>
+                </button>
+              </div>
             </div>
+
+            {/* Desktop (sm+) World Mode Bottom-Center Floating Glass Dock */}
+            {!timeLapseTour.active && (
+              <div
+                className={`pointer-events-none absolute bottom-3 left-1/2 z-20 hidden w-max max-w-[calc(100%-2rem)] -translate-x-1/2 sm:flex ${zenOverlayClass}`}
+              >
+                <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border border-[#B8D4C3]/90 bg-[#F6FAF5]/88 p-1.5 shadow-lg backdrop-blur-md sm:flex-nowrap sm:gap-2">
+                  {dawnPreviewButton}
+                  {skyPresetSwitcher}
+                  {timeLapseButton}
+                </div>
+              </div>
+            )}
+
             {/* Mobile Quick Island Bar */}
             {!timeLapseTour.active && (
               <nav
@@ -1631,72 +2073,113 @@ export function DioramaWorld3D({
           </>
         )}
 
-        {/* Island Mode Top HUD */}
+        {/* Island Mode Top HUD & Desktop Bottom-Right Dock */}
         {activeIslandId !== null && activeIslandInfo && activeSummary && (
-          <div
-            className={`pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 sm:inset-x-4 sm:top-4 ${zenOverlayClass}`}
-          >
-            <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-[#B8D4C3] bg-[#F6FAF5]/92 px-3 py-2 shadow-md backdrop-blur-md">
-              <button
-                type="button"
-                onClick={() => onSelectIsland(null)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#233834] transition-colors hover:bg-[#EAF2E8]"
-              >
-                <ArrowLeft className="h-3.5 w-3.5 text-[#426B62]" />
-                <span>{VI.islandExplorer.returnToMap}</span>
-              </button>
-
-              <div className="hidden h-4 w-px bg-[#B8D4C3] sm:block" />
-
-              <div className="flex items-center gap-2 px-1">
-                <h2
-                  data-testid="diorama-active-island-title"
-                  className="font-serif-journal text-sm font-bold text-[#233834]"
+          <>
+            <div
+              className={`pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-nowrap items-center justify-between gap-2 sm:inset-x-4 sm:top-4 ${zenOverlayClass}`}
+            >
+              <div className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-2xl border border-[#B8D4C3] bg-[#F6FAF5]/92 px-2 py-1.5 shadow-md backdrop-blur-md sm:gap-2 sm:px-3 sm:py-2">
+                <button
+                  type="button"
+                  onClick={() => onSelectIsland(null)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-[#B8D4C3] bg-white px-2 py-1 text-xs font-semibold text-[#233834] transition-colors hover:bg-[#EAF2E8] sm:gap-1.5 sm:px-2.5 sm:py-1.5"
                 >
-                  {activeIslandInfo.label}
-                </h2>
-                <span className="rounded-full bg-[#DCE9DD] px-2 py-0.5 text-[11px] font-semibold text-[#426B62]">
-                  {activeSummary.completedCount}/{activeSummary.totalCount}{' '}
-                  {VI.islandExplorer.doneSuffix}
-                </span>
+                  <ArrowLeft className="h-3.5 w-3.5 text-[#426B62]" />
+                  <span className="hidden sm:inline">{VI.islandExplorer.returnToMap}</span>
+                  <span className="sm:hidden">Quay lại</span>
+                </button>
+
+                <div className="hidden h-4 w-px bg-[#B8D4C3] sm:block" />
+
+                <div className="flex min-w-0 items-center gap-1.5 px-0.5 sm:gap-2 sm:px-1">
+                  <h2
+                    data-testid="diorama-active-island-title"
+                    className="font-serif-journal truncate text-xs font-bold text-[#233834] sm:text-sm"
+                  >
+                    {activeIslandInfo.label}
+                  </h2>
+                  <span className="shrink-0 rounded-full bg-[#DCE9DD] px-1.5 py-0.5 text-[10px] font-semibold text-[#426B62] sm:px-2 sm:text-[11px]">
+                    {activeSummary.completedCount}/{activeSummary.totalCount}
+                    <span className="hidden sm:inline"> {VI.islandExplorer.doneSuffix}</span>
+                  </span>
+                  {starCount.collected > 0 && (
+                    <span
+                      aria-label={VI.dioramaControls.starlightAria(
+                        starCount.collected,
+                        starCount.total,
+                      )}
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#FFE89E]/75 bg-[#FFF4D2] px-1.5 py-0.5 text-[10px] font-bold text-[#7A5612] sm:px-2 sm:text-[11px]"
+                    >
+                      ✦ {starCount.collected}/{starCount.total}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Desktop (sm+) Top-Right Controls */}
+              <div className="pointer-events-auto hidden flex-wrap items-center justify-end gap-2 sm:flex">
+                <button
+                  type="button"
+                  onClick={() => setShowLabels((prev) => !prev)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/92 px-3 py-2 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+                >
+                  {showLabels ? (
+                    <>
+                      <EyeOff className="h-3.5 w-3.5 text-[#516B64]" />
+                      <span>{VI.islandExplorer.hideLabels}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-3.5 w-3.5 text-[#426B62]" />
+                      <span>{VI.islandExplorer.showLabels}</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onAddMilestone(activeIslandId)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#426B62] px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#355850]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{VI.islandExplorer.addMilestone}</span>
+                </button>
+
+                {zenModeButton}
+                {photoButton}
+                {modeToggle}
+              </div>
+
+              {/* Mobile (<640px) Single-Row Scene Tools Toggle */}
+              <div className="pointer-events-auto flex shrink-0 items-center sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => setSceneMenuOpen((prev) => !prev)}
+                  aria-expanded={sceneMenuOpen}
+                  aria-label={VI.worldMap.sceneToolsAria}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 px-2.5 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#426B62]" />
+                  <span>{VI.worldMap.sceneTools}</span>
+                </button>
               </div>
             </div>
 
-            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowLabels((prev) => !prev)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/92 px-3 py-2 text-xs font-semibold text-[#233834] shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+            {/* Desktop (sm+) Bottom-Right Emote Bar + Scene Dock */}
+            {!timeLapseTour.active && (
+              <div
+                className={`pointer-events-none absolute bottom-3 right-4 z-20 hidden flex-col items-end gap-1.5 sm:flex ${zenOverlayClass}`}
               >
-                {showLabels ? (
-                  <>
-                    <EyeOff className="h-3.5 w-3.5 text-[#516B64]" />
-                    <span>{VI.islandExplorer.hideLabels}</span>
-                  </>
-                ) : (
-                  <>
-                    <Eye className="h-3.5 w-3.5 text-[#426B62]" />
-                    <span>{VI.islandExplorer.showLabels}</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onAddMilestone(activeIslandId)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#426B62] px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#355850]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{VI.islandExplorer.addMilestone}</span>
-              </button>
-
-              {dawnPreviewButton}
-              {skyPresetSwitcher}
-              {timeLapseButton}
-              {zenModeButton}
-              {modeToggle}
-            </div>
-          </div>
+                <div className="pointer-events-auto">{renderEmoteBar(false)}</div>
+                <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 whitespace-nowrap rounded-2xl border border-[#B8D4C3]/90 bg-[#F6FAF5]/88 p-1.5 shadow-lg backdrop-blur-md sm:flex-nowrap sm:gap-2">
+                  {dawnPreviewButton}
+                  {skyPresetSwitcher}
+                  {timeLapseButton}
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         {/* Island Mode Traveler Controls (Mobile Joystick/Jump + Desktop Keyboard Hint & [E] Prompt) */}

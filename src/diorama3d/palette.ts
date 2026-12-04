@@ -6,19 +6,19 @@
  */
 export const DIORAMA_PALETTE = {
   // Sky & Atmosphere
-  skyZenith: '#8B7F9E',
-  skyMid: '#C4A6B8',
-  skyHorizon: '#EBD3CC',
-  sunCore: '#FFF8E7',
-  sunHalo: '#F6DDD0',
-  fog: '#E5CFCB',
-  skyBg: '#EBD3CC',
+  skyZenith: '#584C7C',
+  skyMid: '#C87E99',
+  skyHorizon: '#F6B89A',
+  sunCore: '#FFF6DC',
+  sunHalo: '#FFC994',
+  fog: '#E0A89E',
+  skyBg: '#F6B89A',
 
   // 3-Point Golden-Hour Lights
-  sunLight: '#FFF0D4',
-  hemiSky: '#D6BCC4',
-  hemiGround: '#5A6638',
-  rimLight: '#F6DDD0',
+  sunLight: '#FFE2B5',
+  hemiSky: '#E8B4BC',
+  hemiGround: '#3C4B26',
+  rimLight: '#FFD09B',
 
   // Terrain & Foliage
   grassDeep: '#495C28',
@@ -39,16 +39,16 @@ export const DIORAMA_PALETTE = {
   // Clouds & Light-Birds
   cloudShadow: '#A696B2',
   cloudMid: '#DFC5C8',
-  cloudLit: '#FFF4E4',
+  cloudLit: '#FFF1DE',
   birdBody: '#FFFDF7',
   birdTrail: '#FFE6B8',
 
   // Mirror-Ripple Water
-  waterDeep: '#8E88A6',
-  waterMid: '#B8ACC2',
-  waterSkyReflect: '#D8C8D4',
-  waterSunGlint: '#FFF3D6',
-  waterShoreFoam: '#F6E8E2',
+  waterDeep: '#3F406B',
+  waterMid: '#7C6A94',
+  waterSkyReflect: '#E5A8A4',
+  waterSunGlint: '#FFE5A3',
+  waterShoreFoam: '#FFEFE4',
 
   // Distant Vista Silhouettes
   distantPeak: '#8A7E96',

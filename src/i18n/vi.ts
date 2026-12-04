@@ -144,6 +144,12 @@ export const VI = {
     timeLapseExit: 'Thoát thước phim (Esc)',
     timeLapsePreviewCaption: 'Hành trình của bạn bắt đầu từ đây…',
     timeLapseCompletedPrefix: 'Hoàn thành:',
+    worldOverviewName: 'Toàn cảnh Bốn Hòn Đảo',
+    sceneTools: 'Cảnh',
+    sceneToolsAria: 'Mở bảng công cụ cảnh và hiển thị',
+    photoMode: 'Chụp ảnh (P)',
+    photoModeShort: 'Chụp ảnh',
+    photoSavedToast: 'Đã lưu ảnh kỷ niệm',
   },
   backupReminder: {
     message: 'Đã lâu chưa sao lưu hành trình — xuất JSON để giữ ký ức nhé',
@@ -162,6 +168,15 @@ export const VI = {
     joystickAria: 'Cần điều khiển di chuyển',
     previewDawn: 'Xem thử Bình Minh 2029',
     exitPreviewDawn: 'Thoát Bình Minh 2029',
+    emoteBarAria: 'Biểu cảm nhân vật',
+    emotes: {
+      wave: 'Vẫy tay',
+      sit: 'Ngồi',
+      spin: 'Xoay',
+      bow: 'Cúi chào',
+    },
+    starlightAria: (collected: number, total: number) =>
+      `Ánh sao thu thập trên đảo: ${collected}/${total}`,
   },
   islandExplorer: {
     returnToMap: 'Quay lại bản đồ thế giới',

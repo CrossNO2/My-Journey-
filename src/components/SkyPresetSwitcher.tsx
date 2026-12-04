@@ -20,7 +20,7 @@ export function SkyPresetSwitcher() {
     <div
       role="group"
       aria-label={VI.worldMap.skyPresetAria}
-      className="inline-flex items-center rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 p-0.5 shadow-sm backdrop-blur-md"
+      className="inline-flex flex-nowrap items-center whitespace-nowrap rounded-xl border border-[#B8D4C3] bg-[#F6FAF5]/95 p-0.5 shadow-sm backdrop-blur-md"
     >
       {SKY_PRESET_OPTIONS.map(({ id, label, Icon }) => {
         const active = skyPreset === id;
@@ -31,7 +31,7 @@ export function SkyPresetSwitcher() {
             onClick={() => setSkyPreset(id)}
             aria-pressed={active}
             title={label}
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
+            className={`inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
               active
                 ? 'bg-[#426B62] text-white shadow-xs'
                 : 'text-[#516B64] hover:text-[#233834]'
